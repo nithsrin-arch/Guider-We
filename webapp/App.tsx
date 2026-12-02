@@ -1026,6 +1026,9 @@ function AppContent({
         addLog('Guide: the person asked for HELP 🚨', 'error');
       } else if (ev.event === 'decision') {
         setGuideStatus((prev: any) => ({ ...(prev || {}), decision: null }));
+      } else if (ev.event === 'no_microphone') {
+        setGuideStatus((prev: any) => ({ ...(prev || {}), hearing: false }));
+        addLog('Guide: no microphone connected – type what the person says in the Guide tab.', 'info');
       } else if (ev.event === 'stopped') {
         setGuideStatus((prev: any) => ({ ...(prev || {}), state: 'stopped', running: false }));
       }

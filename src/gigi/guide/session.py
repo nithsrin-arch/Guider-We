@@ -71,6 +71,7 @@ class GuideIO:
     """Interface the session needs from the robot (or a simulator)."""
 
     movement: Any = None
+    hearing_available: bool = True
 
     def say(self, text: str) -> None:
         raise NotImplementedError
@@ -85,16 +86,55 @@ class GuideIO:
         pass
 
 
+def microphone_available() -> bool:
+    """True if the audio system reports at least one input (microphone) device."""
+    try:
+        import pyaudio  # type: ignore
+
+        pa = pyaudio.PyAudio()
+        try:
+            return any(
+                int(pa.get_device_info_by_index(i).get("maxInputChannels", 0)) > 0
+                for i in range(pa.get_device_count())
+            )
+        finally:
+            pa.terminate()
+    except Exception as exc:
+        logger.warning("Could not check for a microphone: %s", exc)
+        return False
+
+
+def build_robot() -> Any:
+    """Create the GigiRobot, without hearing if no microphone works.
+
+    Opening a missing microphone raises inside ``Hearing()`` and would abort
+    the whole robot (and guide mode). Guide mode keeps working without it:
+    the person's words can be typed in the app instead.
+    """
+    import gigi.core.robot as robot_module
+    from gigi.hardware.calibration import is_motor_calibrated
+
+    if getattr(robot_module, "HAS_HEARING", False) and not microphone_available():
+        logger.warning("No microphone found - starting guide mode without hearing.")
+        robot_module.HAS_HEARING = False
+    try:
+        return robot_module.GigiRobot(wakeup=is_motor_calibrated(), activity="Guide Mode")
+    except Exception as exc:
+        if not getattr(robot_module, "HAS_HEARING", False):
+            raise
+        logger.warning("Robot start failed (%s) - retrying without the microphone.", exc)
+        robot_module.HAS_HEARING = False
+        return robot_module.GigiRobot(wakeup=is_motor_calibrated(), activity="Guide Mode")
+
+
 class GigiRobotIO(GuideIO):
     """Real robot: GigiRobot face + speech + hearing + vision + movement."""
 
     def __init__(self, robot: Any = None) -> None:
         if robot is None:
-            from gigi.core.robot import GigiRobot
-            from gigi.hardware.calibration import is_motor_calibrated
-
-            robot = GigiRobot(wakeup=is_motor_calibrated(), activity="Guide Mode")
+            robot = build_robot()
         self.robot = robot
+        self.hearing_available = bool(getattr(robot, "hearing", None))
         self.movement = getattr(robot, "movement", None)
         self._own_vision = False
         vision = getattr(robot, "vision", None)
@@ -286,6 +326,7 @@ class GuideSession:
             "last_heard": self.last_heard,
             "last_said": self.last_said,
             "places": sorted(self.cfg.places),
+            "hearing": bool(getattr(self.io, "hearing_available", True)),
         }
 
     def publish(self, force: bool = False) -> None:
@@ -455,7 +496,8 @@ class GuideSession:
         text = self.hear(self.cfg.listen_timeout)
         if not text:
             self._empty_listens += 1
-            if self._empty_listens in (2, 6):
+            # Without a microphone, don't keep asking out loud: answers come from the app.
+            if self._empty_listens in (2, 6) and getattr(self.io, "hearing_available", True):
                 self.say(self.dialogue.ask_destination())
             return
         self._empty_listens = 0
@@ -562,6 +604,10 @@ class GuideSession:
         self._perception = threading.Thread(target=self._perception_loop, name="guide-perception", daemon=True)
         self._perception.start()
         self.publish(force=True)
+        if not getattr(self.io, "hearing_available", True):
+            self.reporter.emit("no_microphone")
+            self.say("I can't hear right now because no microphone is connected. "
+                     "Please use the app to tell me where to go.")
         if target or self.cfg.target:
             self.say(f"Hi, I'm {ROBOT_NAME}, your guide.")
             self.start_target(target or self.cfg.target)

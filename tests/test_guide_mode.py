@@ -250,6 +250,57 @@ class TestReviewFixes(unittest.TestCase):
         self.assertEqual(Vision.flags, {"face_detection": 0, "face_recognition": 0, "emotion": 0, "gesture": 0})
 
 
+class TestNoMicrophone(unittest.TestCase):
+    def test_robot_starts_without_hearing_when_mic_open_fails(self):
+        import types
+        import gigi.guide.session as sess
+
+        attempts = []
+
+        class FakeRobot:
+            def __init__(self, **kw):
+                attempts.append(fake_module.HAS_HEARING)
+                if fake_module.HAS_HEARING:
+                    raise OSError("[Errno -9996] Invalid input device (no default output device)")
+                self.hearing = None
+                self.vision = None
+                self.movement = None
+
+        fake_module = types.SimpleNamespace(HAS_HEARING=True, GigiRobot=FakeRobot)
+        fake_calib = types.SimpleNamespace(is_motor_calibrated=lambda: False)
+        saved = {k: sys.modules.get(k) for k in ("gigi.core.robot", "gigi.hardware.calibration")}
+        sys.modules["gigi.core.robot"] = fake_module
+        sys.modules["gigi.hardware.calibration"] = fake_calib
+        orig = sess.microphone_available
+        sess.microphone_available = lambda: True  # mic "listed" but opening it fails
+        try:
+            io_ = sess.GigiRobotIO()
+        finally:
+            sess.microphone_available = orig
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        self.assertEqual(attempts, [True, False])
+        self.assertFalse(io_.hearing_available)
+
+    def test_session_without_microphone_says_so_once_and_does_not_nag(self):
+        session, sio = make_session([[]])
+        session.io.hearing_available = False
+        session.start()
+        for _ in range(8):
+            session.tick()
+        notices = [s for s in sio.spoken if "no microphone" in s]
+        self.assertEqual(len(notices), 1)
+        self.assertFalse(any("Where would you like to go? For example" in s for s in sio.spoken))
+        self.assertFalse(session.snapshot()["hearing"])
+        append_control({"action": "text", "text": "take me to the door"}, session.control.path)
+        session.tick()
+        self.assertEqual(session.state, "guiding")
+        session.shutdown()
+
+
 class TestDialogue(unittest.TestCase):
     def test_intents(self):
         cases = {

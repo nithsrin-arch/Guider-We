@@ -359,6 +359,11 @@ export const GuideView: React.FC<GuideViewProps> = ({
         <View style={[styles.cardHeaderAccent, { backgroundColor: '#B04BE0' }]} />
         <Text style={styles.cardSectionTitle}>💬 Conversation (robot ↔ person)</Text>
         <Text style={g.small}>The person can talk to Guider-We out loud. You can also type what they say here (useful for testing or when it is noisy).</Text>
+        {guideStatus?.hearing === false && (
+          <Text style={[g.note, { color: '#F08C00', fontWeight: '700' }]}>
+            🎤 No microphone connected – Guider-We can't hear. Type what the person says below.
+          </Text>
+        )}
         <View style={g.chat}>
           {guideTranscript.length === 0 ? (
             <Text style={g.small}>No conversation yet. Try: “take me to the door”, “what do you see?”, “stop”, “help”.</Text>
