@@ -26,7 +26,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       <SafeAreaView style={styles.authContainer}>
         <View style={styles.authCard}>
           <Text style={styles.authEmoji}>🤖</Text>
-          <Text style={styles.authTitle}>GIGI ROBOTICS</Text>
+          <Text style={styles.authTitle}>GUIDER-WE</Text>
           <Text style={styles.authSubtitle}>Access Lock Screen</Text>
 
           <TextInput

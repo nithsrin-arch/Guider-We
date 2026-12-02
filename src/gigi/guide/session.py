@@ -43,9 +43,9 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
-from gigi.guide.config import GuideConfig, load_guide_config
+from gigi.guide.config import GuideConfig, cold_start_config, cold_start_enabled, load_guide_config
 from gigi.guide.detector import Detection, GuideDetector
-from gigi.guide.dialogue import GuideDialogue, Intent, describe_scene, parse_decision, parse_intent
+from gigi.guide.dialogue import ROBOT_NAME, GuideDialogue, Intent, describe_scene, parse_decision, parse_intent
 from gigi.guide.events import ControlQueue, EventReporter
 from gigi.guide.feedback import PATTERNS, FeedbackController
 from gigi.guide.navigator import GuidanceUpdate, HazardAssessor, HazardEvent, Navigator, resolve_target
@@ -546,7 +546,7 @@ class GuideSession:
         self._perception.start()
         self.publish(force=True)
         if target or self.cfg.target:
-            self.say("Hi, I'm Gigi, your guide.")
+            self.say(f"Hi, I'm {ROBOT_NAME}, your guide.")
             self.start_target(target or self.cfg.target)
         else:
             self.say(self.dialogue.greeting())
@@ -603,7 +603,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-    cfg = load_guide_config()
+    cfg = cold_start_config() if cold_start_enabled() else load_guide_config()
     if args.sim:
         io: GuideIO = SimIO(camera=args.camera, video=args.video, text_input=args.text, script=args.say)
     else:

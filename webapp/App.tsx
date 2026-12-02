@@ -701,6 +701,8 @@ function AppContent({
   const [guideModelInfo, setGuideModelInfo] = useState<{ model: string | null; present: boolean } | null>(null);
   const [guideTranscript, setGuideTranscript] = useState<GuideTranscriptEntry[]>([]);
   const [guideEvents, setGuideEvents] = useState<any[]>([]);
+  // Destination chosen before guide mode was running; sent once it has (cold) started.
+  const pendingGuideTargetRef = useRef<string | null>(null);
   const [isLoadingScripts, setIsLoadingScripts] = useState(false);
   const [isRobotCalibrated, setIsRobotCalibrated] = useState<boolean | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<'all' | 'core' | 'plan' | 'custom'>('all');
@@ -994,7 +996,15 @@ function AppContent({
     if (msg.status === 'guide_event') {
       const ev = msg;
       setGuideEvents((prev) => [...prev.slice(-80), ev]);
-      if (ev.event === 'status') {
+      if (ev.event === 'started') {
+        // Cold start: the robot just reset every guide parameter to defaults.
+        setGuideStatus(null);
+        void sendSilentJsonCommand({ command: 'guide_status' });
+        if (pendingGuideTargetRef.current) {
+          void sendSilentJsonCommand({ command: 'guide_control', action: 'set_target', target: pendingGuideTargetRef.current });
+          pendingGuideTargetRef.current = null;
+        }
+      } else if (ev.event === 'status') {
         setGuideStatus(ev);
       } else if (ev.event === 'state') {
         setGuideStatus((prev: any) => ({ ...(prev || {}), state: ev.state, target: ev.target }));
@@ -2312,7 +2322,7 @@ function AppContent({
     sendJsonCommand({ command: 'guide_status' });
   };
 
-  const handleStartGuide = () => {
+  const handleStartGuide = (target?: string) => {
     if (isRobotCalibrated === false) {
       Alert.alert(
         'Calibration Required',
@@ -2324,8 +2334,10 @@ function AppContent({
       );
       return;
     }
+    pendingGuideTargetRef.current = target && target.trim() ? target.trim() : null;
     setGuideTranscript([]);
     setGuideStatus(null);
+    setGuideEvents([]);
     sendJsonCommand({ command: 'run', name: 'guide_mode' });
     setTimeout(() => sendSilentJsonCommand({ command: 'guide_status' }), 4000);
   };
@@ -2882,7 +2894,7 @@ Conform strictly to JSON state machine specification:
       {/* HUD Bar */}
       <View style={styles.hudBar}>
         <View style={styles.hudTitleContainer}>
-          <Text style={styles.hudTitle}>🤖 Gigi Classroom Assistant</Text>
+          <Text style={styles.hudTitle}>🤖 Guider-We</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
             <Text style={[styles.hudSubTitle, { marginTop: 0 }]}>Your Interactive Learning Portal</Text>
             {isAuthenticated ? (

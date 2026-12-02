@@ -226,6 +226,19 @@ messages (`state`, `said`, `heard`, `guidance`, `hazard`, `decision`, `arrived`,
 | `tools/train_guide_vision.py` | Train / export the indoor+outdoor model |
 | `webapp/` | Updated gigi-app website with the **🧭 Guide Mode** tab |
 
+## Cold start
+
+Every time guide mode starts, **all guide parameters are reset to their
+defaults** (`data/guide/config.json` is rewritten). Settings changed in the
+app's Guide tab apply to the running session only. To keep saved settings
+between runs instead, start the robot service with
+`GIGI_GUIDE_KEEP_SETTINGS=1`.
+
+## Robot name
+
+In guide mode the robot introduces itself as **Guider-We** (`ROBOT_NAME` in
+`src/gigi/guide/dialogue.py`), and the website header reads **Guider-We**.
+
 ## Tuning
 
 `data/guide/config.json` (or the app's settings card): `arrival_area`

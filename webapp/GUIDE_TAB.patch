@@ -1,5 +1,5 @@
 diff --git a/App.tsx b/App.tsx
-index f17e706..be7f220 100644
+index f17e706..33c7429 100644
 --- a/App.tsx
 +++ b/App.tsx
 @@ -22,6 +22,7 @@ import {
@@ -19,7 +19,7 @@ index f17e706..be7f220 100644
    const isMobileBrowser =
      Platform.OS === 'web' &&
      typeof navigator !== 'undefined' &&
-@@ -693,6 +694,13 @@ function AppContent({
+@@ -693,6 +694,15 @@ function AppContent({
    const [customScript] = useState('');
    const [isRunning, setIsRunning] = useState(false);
    const [runningScriptInfo, setRunningScriptInfo] = useState<any>(null);
@@ -30,10 +30,12 @@ index f17e706..be7f220 100644
 +  const [guideModelInfo, setGuideModelInfo] = useState<{ model: string | null; present: boolean } | null>(null);
 +  const [guideTranscript, setGuideTranscript] = useState<GuideTranscriptEntry[]>([]);
 +  const [guideEvents, setGuideEvents] = useState<any[]>([]);
++  // Destination chosen before guide mode was running; sent once it has (cold) started.
++  const pendingGuideTargetRef = useRef<string | null>(null);
    const [isLoadingScripts, setIsLoadingScripts] = useState(false);
    const [isRobotCalibrated, setIsRobotCalibrated] = useState<boolean | null>(null);
    const [selectedCategory, setSelectedCategory] = useState<'all' | 'core' | 'plan' | 'custom'>('all');
-@@ -982,7 +990,59 @@ function AppContent({
+@@ -982,7 +992,67 @@ function AppContent({
      }
    };
  
@@ -41,7 +43,15 @@ index f17e706..be7f220 100644
 +    if (msg.status === 'guide_event') {
 +      const ev = msg;
 +      setGuideEvents((prev) => [...prev.slice(-80), ev]);
-+      if (ev.event === 'status') {
++      if (ev.event === 'started') {
++        // Cold start: the robot just reset every guide parameter to defaults.
++        setGuideStatus(null);
++        void sendSilentJsonCommand({ command: 'guide_status' });
++        if (pendingGuideTargetRef.current) {
++          void sendSilentJsonCommand({ command: 'guide_control', action: 'set_target', target: pendingGuideTargetRef.current });
++          pendingGuideTargetRef.current = null;
++        }
++      } else if (ev.event === 'status') {
 +        setGuideStatus(ev);
 +      } else if (ev.event === 'state') {
 +        setGuideStatus((prev: any) => ({ ...(prev || {}), state: ev.state, target: ev.target }));
@@ -93,7 +103,7 @@ index f17e706..be7f220 100644
      if (typeof msg.bt_name === 'string' && msg.bt_name) {
        connectedBtNameRef.current = msg.bt_name;
        setConnectedBtName(msg.bt_name);
-@@ -2244,6 +2304,43 @@ function AppContent({
+@@ -2244,6 +2314,45 @@ function AppContent({
      sendRawCommand('STOP');
    };
  
@@ -105,7 +115,7 @@ index f17e706..be7f220 100644
 +    sendJsonCommand({ command: 'guide_status' });
 +  };
 +
-+  const handleStartGuide = () => {
++  const handleStartGuide = (target?: string) => {
 +    if (isRobotCalibrated === false) {
 +      Alert.alert(
 +        'Calibration Required',
@@ -117,8 +127,10 @@ index f17e706..be7f220 100644
 +      );
 +      return;
 +    }
++    pendingGuideTargetRef.current = target && target.trim() ? target.trim() : null;
 +    setGuideTranscript([]);
 +    setGuideStatus(null);
++    setGuideEvents([]);
 +    sendJsonCommand({ command: 'run', name: 'guide_mode' });
 +    setTimeout(() => sendSilentJsonCommand({ command: 'guide_status' }), 4000);
 +  };
@@ -137,7 +149,16 @@ index f17e706..be7f220 100644
    // Planner Methods
    const handleUpdateMeta = (key: string, value: string) => {
      setCurrentPlan((prev: any) => ({
-@@ -3016,6 +3113,24 @@ Conform strictly to JSON state machine specification:
+@@ -2785,7 +2894,7 @@ Conform strictly to JSON state machine specification:
+       {/* HUD Bar */}
+       <View style={styles.hudBar}>
+         <View style={styles.hudTitleContainer}>
+-          <Text style={styles.hudTitle}>🤖 Gigi Classroom Assistant</Text>
++          <Text style={styles.hudTitle}>🤖 Guider-We</Text>
+           <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+             <Text style={[styles.hudSubTitle, { marginTop: 0 }]}>Your Interactive Learning Portal</Text>
+             {isAuthenticated ? (
+@@ -3016,6 +3125,24 @@ Conform strictly to JSON state machine specification:
              Interaction Designer
            </Text>
          </TouchableOpacity>
@@ -162,7 +183,7 @@ index f17e706..be7f220 100644
          {userRole === 'admin' && (
            <TouchableOpacity
              style={[styles.tabButton, activeTab === 'manager' && styles.tabButtonActive]}
-@@ -3159,6 +3274,23 @@ Conform strictly to JSON state machine specification:
+@@ -3159,6 +3286,23 @@ Conform strictly to JSON state machine specification:
            handleCalibrateMotors={handleCalibrateMotors}
            sendRawCommand={sendRawCommand}
          />
@@ -186,9 +207,35 @@ index f17e706..be7f220 100644
        ) : (
          <ManagerView
            adminApiKey={adminApiKey}
+diff --git a/index.html b/index.html
+index 348c76a..45f7186 100644
+--- a/index.html
++++ b/index.html
+@@ -7,7 +7,7 @@
+     <meta name="apple-mobile-web-app-capable" content="yes" />
+     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+     <meta name="theme-color" content="#0E0B1F" />
+-    <title>Gigi Robot Control Console</title>
++    <title>Guider-We</title>
+     <style>
+       /* Reset style to ensure React Native views take up full screen height */
+       html, body, #root {
+diff --git a/src/components/Auth/LockScreen.tsx b/src/components/Auth/LockScreen.tsx
+index b97fb08..054e853 100644
+--- a/src/components/Auth/LockScreen.tsx
++++ b/src/components/Auth/LockScreen.tsx
+@@ -26,7 +26,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
+       <SafeAreaView style={styles.authContainer}>
+         <View style={styles.authCard}>
+           <Text style={styles.authEmoji}>🤖</Text>
+-          <Text style={styles.authTitle}>GIGI ROBOTICS</Text>
++          <Text style={styles.authTitle}>GUIDER-WE</Text>
+           <Text style={styles.authSubtitle}>Access Lock Screen</Text>
+ 
+           <TextInput
 diff --git a/src/components/Guide/GuideView.tsx b/src/components/Guide/GuideView.tsx
 new file mode 100644
-index 0000000..03a80ce
+index 0000000..aa2186e
 --- /dev/null
 +++ b/src/components/Guide/GuideView.tsx
 @@ -0,0 +1,502 @@
@@ -231,7 +278,7 @@ index 0000000..03a80ce
 +  guideModelInfo: { model: string | null; present: boolean } | null;
 +  guideTranscript: GuideTranscriptEntry[];
 +  guideEvents: any[];
-+  onStartGuide: () => void;
++  onStartGuide: (target?: string) => void;
 +  onStopGuide: () => void;
 +  onRefresh: () => void;
 +  onControl: (action: string, extra?: Record<string, any>) => void;
@@ -333,8 +380,7 @@ index 0000000..03a80ce
 +    const target = t.trim();
 +    if (!target) return;
 +    if (!isGuideRunning) {
-+      onSaveConfig({ target });
-+      onStartGuide();
++      onStartGuide(target); // cold start first, then the destination is sent
 +    } else {
 +      onControl('set_target', { target });
 +    }
@@ -343,7 +389,6 @@ index 0000000..03a80ce
 +
 +  const saveSettings = () => {
 +    onSaveConfig({
-+      target: draft.target || '',
 +      camera_facing: draft.camera_facing,
 +      arrival_area: parseFloat(draft.arrival_area) || 0.16,
 +      center_tolerance: parseFloat(draft.center_tolerance) || 0.15,
@@ -407,7 +452,7 @@ index 0000000..03a80ce
 +        </View>
 +
 +        {!connected && (
-+          <Text style={g.note}>Connect to Gigi in the “Chat & Manual Control” tab first (Bluetooth or Wi-Fi). You can still read the requirements below.</Text>
++          <Text style={g.note}>Connect to Guider-We in the “Chat & Manual Control” tab first (Bluetooth or Wi-Fi). You can still read the requirements below.</Text>
 +        )}
 +        {connected && isRobotCalibrated === false && (
 +          <TouchableOpacity onPress={onCalibrate}>
@@ -422,7 +467,7 @@ index 0000000..03a80ce
 +          {isGuideRunning ? (
 +            <Btn label="⏹ STOP GUIDE MODE" color="#E5384F" onPress={onStopGuide} flex />
 +          ) : (
-+            <Btn label="▶ START GUIDE MODE" color="#1F9D6B" onPress={onStartGuide} flex />
++            <Btn label="▶ START GUIDE MODE" color="#1F9D6B" onPress={() => onStartGuide()} flex />
 +          )}
 +          <Btn label="↻ Refresh" color="#48446B" onPress={onRefresh} />
 +        </View>
@@ -431,7 +476,7 @@ index 0000000..03a80ce
 +      {/* ---------------- Destination ---------------- */}
 +      <View style={styles.card}>
 +        <View style={[styles.cardHeaderAccent, { backgroundColor: '#0E8BD8' }]} />
-+        <Text style={styles.cardSectionTitle}>🎯 Where should Gigi guide?</Text>
++        <Text style={styles.cardSectionTitle}>🎯 Where should Guider-We guide?</Text>
 +        <View style={styles.exampleRow}>
 +          {QUICK_TARGETS.concat((guideStatus?.places || []).filter((p: string) => !QUICK_TARGETS.includes(p))).map((t) => (
 +            <TouchableOpacity key={t} style={styles.exampleChip} onPress={() => sendTarget(t)} disabled={disabled}>
@@ -483,7 +528,7 @@ index 0000000..03a80ce
 +        {(state === 'decision' || decision) && (
 +          <View style={[g.hazard, { borderColor: '#B04BE0', backgroundColor: '#B04BE018' }]}>
 +            <Text style={[g.hazardTitle, { color: '#B04BE0' }]}>❓ Decision needed</Text>
-+            <Text style={g.hazardMsg}>{decision || 'Gigi is asking the person to decide.'}</Text>
++            <Text style={g.hazardMsg}>{decision || 'Guider-We is asking the person to decide.'}</Text>
 +            <View style={g.row}>
 +              <Btn label="✔ YES / continue" color="#1F9D6B" onPress={() => onControl('decision', { answer: 'yes' })} flex />
 +              <Btn label="✋ NO / wait" color="#E5384F" onPress={() => onControl('decision', { answer: 'no' })} flex />
@@ -515,7 +560,7 @@ index 0000000..03a80ce
 +      <View style={styles.card}>
 +        <View style={[styles.cardHeaderAccent, { backgroundColor: '#B04BE0' }]} />
 +        <Text style={styles.cardSectionTitle}>💬 Conversation (robot ↔ person)</Text>
-+        <Text style={g.small}>The person can talk to Gigi out loud. You can also type what they say here (useful for testing or when it is noisy).</Text>
++        <Text style={g.small}>The person can talk to Guider-We out loud. You can also type what they say here (useful for testing or when it is noisy).</Text>
 +        <View style={g.chat}>
 +          {guideTranscript.length === 0 ? (
 +            <Text style={g.small}>No conversation yet. Try: “take me to the door”, “what do you see?”, “stop”, “help”.</Text>
@@ -535,7 +580,7 @@ index 0000000..03a80ce
 +            style={[styles.input, { flex: 1, marginBottom: 0 }]}
 +            value={talkText}
 +            onChangeText={setTalkText}
-+            placeholder="Say something to Gigi as the person…"
++            placeholder="Say something to Guider-We as the person…"
 +            placeholderTextColor="#8A86A8"
 +            onSubmitEditing={() => { if (talkText.trim()) { onControl('text', { text: talkText.trim() }); setTalkText(''); } }}
 +          />
@@ -546,7 +591,7 @@ index 0000000..03a80ce
 +            style={[styles.input, { flex: 1, marginBottom: 0 }]}
 +            value={draft._say || ''}
 +            onChangeText={(v) => setDraft((p) => ({ ...p, _say: v }))}
-+            placeholder="Make Gigi say… (operator)"
++            placeholder="Make Guider-We say… (operator)"
 +            placeholderTextColor="#8A86A8"
 +          />
 +          <Btn label="Speak" color="#48446B" off={!isGuideRunning || !(draft._say || '').trim()} onPress={() => { onControl('say', { text: draft._say }); setDraft((p) => ({ ...p, _say: '' })); }} />
@@ -575,7 +620,11 @@ index 0000000..03a80ce
 +      {/* ---------------- Settings ---------------- */}
 +      <View style={styles.card}>
 +        <View style={[styles.cardHeaderAccent, { backgroundColor: '#48446B' }]} />
-+        <Text style={styles.cardSectionTitle}>⚙️ Guide settings (saved on the robot)</Text>
++        <Text style={styles.cardSectionTitle}>⚙️ Guide settings</Text>
++        <Text style={g.note}>
++          ❄️ Cold start: every time guide mode starts, all parameters are reset to their defaults. Changes you save here apply to the
++          running session only{isGuideRunning ? '' : ' – start guide mode to change them'}.
++        </Text>
 +        <Text style={styles.inputLabel}>Camera points…</Text>
 +        <Toggle value={draft.camera_facing} onChange={(v) => setDraft((p) => ({ ...p, camera_facing: v }))}
 +          labels={[['forward', 'Forward (where the person walks)'], ['user', 'At the person (mirror)']]} />
@@ -603,9 +652,7 @@ index 0000000..03a80ce
 +            <TextInput style={styles.input} value={draft.speak_interval} onChangeText={(v) => setDraft((p) => ({ ...p, speak_interval: v }))} keyboardType="decimal-pad" />
 +          </View>
 +        </View>
-+        <Text style={styles.inputLabel}>Default destination at start (empty = Gigi asks)</Text>
-+        <TextInput style={styles.input} value={draft.target} onChangeText={(v) => setDraft((p) => ({ ...p, target: v }))} placeholder="(ask the person)" placeholderTextColor="#8A86A8" />
-+        <Btn label="💾 SAVE SETTINGS TO GIGI" onPress={saveSettings} />
++        <Btn label="💾 APPLY TO THIS SESSION" onPress={saveSettings} off={!isGuideRunning} />
 +      </View>
 +
 +      {/* ---------------- Event log ---------------- */}
@@ -632,28 +679,28 @@ index 0000000..03a80ce
 +        {showRequirements && (
 +          <View>
 +            <Text style={g.h}>What’s new</Text>
-+            <Text style={g.li}>• Camera guidance: Gigi finds the destination in the camera and says “turn left / slightly right / straight ahead / almost there”.</Text>
-+            <Text style={g.li}>• Pat on arrival: when the target is centred and close for a few frames, Gigi pats the person with its arm and says “You have reached the …”.</Text>
++            <Text style={g.li}>• Camera guidance: Guider-We finds the destination in the camera and says “turn left / slightly right / straight ahead / almost there”.</Text>
++            <Text style={g.li}>• Pat on arrival: when the target is centred and close for a few frames, Guider-We pats the person with its arm and says “You have reached the …”.</Text>
 +            <Text style={g.li}>• Indoor + outdoor vision: YOLO11 (COCO: stop sign, traffic light, car, bus, bicycle, person, chair, bench, toilet…) or the fine-tuned guide model (door, stairs, elevator, exit sign, crosswalk, curb, pole, trash can…). Runs on the RK3588 NPU when an .rknn model is installed.</Text>
 +            <Text style={g.li}>• Exact locations: printable ArUco markers mapped to place names (kitchen = marker 1, classroom = marker 2…).</Text>
 +            <Text style={g.li}>• Conversation: “take me to the door”, “where is the exit”, “what do you see”, “stop”, “continue”, “help”, “goodbye”. Optional LLM small talk.</Text>
 +            <Text style={g.li}>• Feedback motor: a second motor buzzes distinct patterns for emergency (vehicle/stairs in path), alert (stop sign, bike, dog) and decision-taking (“Stop sign – wait or continue?” answered by voice or here).</Text>
 +
 +            <Text style={g.h}>Hardware requirements</Text>
-+            <Text style={g.li}>• Gigi (Orange Pi 5 Pro) with calibrated arm servos (pat uses right_elbow + right_shoulder by default).</Text>
++            <Text style={g.li}>• Guider-We robot (Orange Pi 5 Pro) with calibrated arm servos (pat uses right_elbow + right_shoulder by default).</Text>
 +            <Text style={g.li}>• USB camera facing where the person walks (or set “At the person” above).</Text>
 +            <Text style={g.li}>• Alert motor: 3–6 V vibration/DC motor + L298N. IN1 → GPIO4_B2 (line 10), IN2 → GPIO4_B3 (line 11), ENA → GPIO4_C0 (line 16) on /dev/gpiochip4, remove the ENA jumper, common ground, separate motor supply. Or use a spare PCA9685 channel (15) with a small servo.</Text>
-+            <Text style={g.li}>• Speaker + microphone (already on Gigi) for the conversation.</Text>
++            <Text style={g.li}>• Speaker + microphone (already on the robot) for the conversation.</Text>
 +
 +            <Text style={g.h}>Software requirements</Text>
-+            <Text style={g.li}>• Updated Gigi code with gigi/guide and activities/guide_mode (Bluetooth settings unchanged).</Text>
++            <Text style={g.li}>• Updated robot code with gigi/guide and activities/guide_mode (Bluetooth settings unchanged).</Text>
 +            <Text style={g.li}>• Vision model in ~/Code/gigi/Resources: guide_vision.onnx (+ .labels.json) or yolo11n.onnx; optional guide_vision.rknn for the NPU. Build with tools/train_guide_vision.py.</Text>
 +            <Text style={g.li}>• libgpiod tools (gpioset) for the L298N alert motor: sudo apt install gpiod.</Text>
 +            <Text style={g.li}>• OpenCV with the aruco module (opencv-python ≥ 4.8) and onnxruntime (recommended).</Text>
 +
 +            <Text style={g.h}>Safety</Text>
 +            <Text style={g.li}>• Guide mode is an assistive prototype – always test with a sighted helper nearby. It does not replace a cane, guide dog or traffic judgement.</Text>
-+            <Text style={g.li}>• Emergency cues fire on the motor immediately, even while Gigi is talking.</Text>
++            <Text style={g.li}>• Emergency cues fire on the motor immediately, even while Guider-We is talking.</Text>
 +          </View>
 +        )}
 +      </View>

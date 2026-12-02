@@ -203,3 +203,20 @@ def save_guide_config(cfg: GuideConfig) -> Path:
     path = config_path()
     atomic_write_json(path, cfg.to_dict())
     return path
+
+
+def cold_start_enabled() -> bool:
+    """Cold start is on unless ``GIGI_GUIDE_KEEP_SETTINGS=1`` is set."""
+    return os.environ.get("GIGI_GUIDE_KEEP_SETTINGS", "").lower() not in ("1", "true", "yes")
+
+
+def cold_start_config() -> GuideConfig:
+    """Reset every guide parameter to its default and save it (cold start).
+
+    Guide mode calls this each time it starts, so a session never inherits
+    changes from an earlier one. Changes the user makes in the app while the
+    session runs (``guide_config``) still apply until the next start.
+    """
+    cfg = GuideConfig.from_dict({})
+    save_guide_config(cfg)
+    return cfg

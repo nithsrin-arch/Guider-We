@@ -37,6 +37,9 @@ from gigi.guide.detector import Detection
 
 logger = logging.getLogger("gigi.guide.dialogue")
 
+# Name the robot uses for itself in guide mode.
+ROBOT_NAME = "Guider-We"
+
 
 @dataclass
 class Intent:
@@ -66,7 +69,7 @@ _WORDS = {
     "resume": ["continue", "keep going", "let's go", "lets go", "resume", "go on", "carry on"],
     "repeat": ["repeat", "say that again", "say again", "what did you say", "pardon"],
     "thanks": ["thank you", "thanks", "thank u"],
-    "greet": ["hello", "hi gigi", "hey gigi", "hi", "hey", "good morning", "good afternoon"],
+    "greet": ["hello", "hi gigi", "hey gigi", "hi guider", "hey guider", "hi", "hey", "good morning", "good afternoon"],
 }
 
 _YES = ["yes", "yeah", "yep", "sure", "ok", "okay", "continue", "cross", "go ahead", "let's go",
@@ -104,13 +107,13 @@ def parse_intent(text: str) -> Intent:
     t = _clean(text)
     if not t:
         return Intent("none", text=text)
-    t = re.sub(r"^(?:hey |hi |ok |okay )?gigi[, ]*", "", t).strip() or t
+    t = re.sub(r"^(?:hey |hi |ok |okay )?(?:gigi|guider we|guider)[, ]*", "", t).strip() or t
     if _has(t, _WORDS["help"]):
         return Intent("help", text=text)
     for pattern in _NAV_PATTERNS:
         m = re.search(pattern, t)
         if m:
-            target = re.sub(r"\b(please|now|for me|gigi)\b", "", m.group("t")).strip()
+            target = re.sub(r"\b(please|now|for me|gigi|guider we)\b", "", m.group("t")).strip()
             if target:
                 return Intent("navigate", target=" ".join(target.split()), text=text)
     for name in ("quit", "stop", "describe", "resume", "repeat", "thanks", "greet"):
@@ -149,7 +152,7 @@ def describe_scene(detections: Sequence[Detection], mirror: bool = False, limit:
 
 
 GUIDE_SYSTEM_PROMPT = (
-    "You are Gigi, a friendly robot guide helping a person walk safely to a place. "
+    f"You are {ROBOT_NAME}, a friendly robot guide helping a person walk safely to a place. "
     "Answer in one or two short spoken sentences. Never invent directions: the camera "
     "system gives directions. If the person seems in danger, tell them to stop and "
     "ask for help from someone nearby."
@@ -183,7 +186,7 @@ class GuideDialogue:
     # Canned lines -----------------------------------------------------------
     @staticmethod
     def greeting() -> str:
-        return ("Hi, I'm Gigi, your guide. I'll watch the way with my camera, tell you where "
+        return (f"Hi, I'm {ROBOT_NAME}, your guide. I'll watch the way with my camera, tell you where "
                 "to turn, and give you a pat when we arrive. Where would you like to go?")
 
     @staticmethod

@@ -328,6 +328,28 @@ class TestConfigAndDaemon(unittest.TestCase):
         self.assertEqual(loaded.alert_motor.type, "none")
         self.assertEqual(loaded.alert_motor.in1, 10)
 
+    def test_cold_start_resets_every_parameter(self):
+        from gigi.guide.config import cold_start_config, cold_start_enabled
+
+        save_guide_config(GuideConfig().merged({"target": "door", "arrival_area": 0.4,
+                                                "alert_motor": {"type": "none"}}))
+        self.assertTrue(cold_start_enabled())
+        cfg = cold_start_config()
+        self.assertEqual(cfg.to_dict(), GuideConfig().to_dict())
+        self.assertEqual(load_guide_config().to_dict(), GuideConfig().to_dict())
+        os.environ["GIGI_GUIDE_KEEP_SETTINGS"] = "1"
+        try:
+            self.assertFalse(cold_start_enabled())
+        finally:
+            del os.environ["GIGI_GUIDE_KEEP_SETTINGS"]
+
+    def test_robot_name_is_guider_we(self):
+        from gigi.guide.dialogue import ROBOT_NAME, GuideDialogue
+
+        self.assertEqual(ROBOT_NAME, "Guider-We")
+        self.assertIn("Guider-We", GuideDialogue.greeting())
+        self.assertEqual(parse_intent("hey guider, take me to the door").target, "door")
+
     def test_daemon_guide_commands(self):
         import gigi.core.daemon as daemon
 

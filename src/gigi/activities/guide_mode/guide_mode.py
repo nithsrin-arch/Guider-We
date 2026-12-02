@@ -31,13 +31,15 @@ class GuideModeActivity(BaseActivity):
 
     def start(self) -> None:
         super().start()
-        from gigi.guide.config import load_guide_config
+        from gigi.guide.config import cold_start_config, cold_start_enabled, load_guide_config
         from gigi.guide.events import ControlQueue
         from gigi.guide.session import GigiRobotIO, GuideSession
 
+        # Cold start: every run begins from the default parameters.
+        cfg = cold_start_config() if cold_start_enabled() else load_guide_config()
         io = GigiRobotIO(self.robot)
         self.robot = io.robot
-        self.session = GuideSession(io, load_guide_config(), control=ControlQueue())
+        self.session = GuideSession(io, cfg, control=ControlQueue())
         self.session.run(target=self.target)
 
     def stop(self) -> None:

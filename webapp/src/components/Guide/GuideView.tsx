@@ -37,7 +37,7 @@ export interface GuideViewProps {
   guideModelInfo: { model: string | null; present: boolean } | null;
   guideTranscript: GuideTranscriptEntry[];
   guideEvents: any[];
-  onStartGuide: () => void;
+  onStartGuide: (target?: string) => void;
   onStopGuide: () => void;
   onRefresh: () => void;
   onControl: (action: string, extra?: Record<string, any>) => void;
@@ -139,8 +139,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
     const target = t.trim();
     if (!target) return;
     if (!isGuideRunning) {
-      onSaveConfig({ target });
-      onStartGuide();
+      onStartGuide(target); // cold start first, then the destination is sent
     } else {
       onControl('set_target', { target });
     }
@@ -149,7 +148,6 @@ export const GuideView: React.FC<GuideViewProps> = ({
 
   const saveSettings = () => {
     onSaveConfig({
-      target: draft.target || '',
       camera_facing: draft.camera_facing,
       arrival_area: parseFloat(draft.arrival_area) || 0.16,
       center_tolerance: parseFloat(draft.center_tolerance) || 0.15,
@@ -213,7 +211,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
         </View>
 
         {!connected && (
-          <Text style={g.note}>Connect to Gigi in the “Chat & Manual Control” tab first (Bluetooth or Wi-Fi). You can still read the requirements below.</Text>
+          <Text style={g.note}>Connect to Guider-We in the “Chat & Manual Control” tab first (Bluetooth or Wi-Fi). You can still read the requirements below.</Text>
         )}
         {connected && isRobotCalibrated === false && (
           <TouchableOpacity onPress={onCalibrate}>
@@ -228,7 +226,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
           {isGuideRunning ? (
             <Btn label="⏹ STOP GUIDE MODE" color="#E5384F" onPress={onStopGuide} flex />
           ) : (
-            <Btn label="▶ START GUIDE MODE" color="#1F9D6B" onPress={onStartGuide} flex />
+            <Btn label="▶ START GUIDE MODE" color="#1F9D6B" onPress={() => onStartGuide()} flex />
           )}
           <Btn label="↻ Refresh" color="#48446B" onPress={onRefresh} />
         </View>
@@ -237,7 +235,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
       {/* ---------------- Destination ---------------- */}
       <View style={styles.card}>
         <View style={[styles.cardHeaderAccent, { backgroundColor: '#0E8BD8' }]} />
-        <Text style={styles.cardSectionTitle}>🎯 Where should Gigi guide?</Text>
+        <Text style={styles.cardSectionTitle}>🎯 Where should Guider-We guide?</Text>
         <View style={styles.exampleRow}>
           {QUICK_TARGETS.concat((guideStatus?.places || []).filter((p: string) => !QUICK_TARGETS.includes(p))).map((t) => (
             <TouchableOpacity key={t} style={styles.exampleChip} onPress={() => sendTarget(t)} disabled={disabled}>
@@ -289,7 +287,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
         {(state === 'decision' || decision) && (
           <View style={[g.hazard, { borderColor: '#B04BE0', backgroundColor: '#B04BE018' }]}>
             <Text style={[g.hazardTitle, { color: '#B04BE0' }]}>❓ Decision needed</Text>
-            <Text style={g.hazardMsg}>{decision || 'Gigi is asking the person to decide.'}</Text>
+            <Text style={g.hazardMsg}>{decision || 'Guider-We is asking the person to decide.'}</Text>
             <View style={g.row}>
               <Btn label="✔ YES / continue" color="#1F9D6B" onPress={() => onControl('decision', { answer: 'yes' })} flex />
               <Btn label="✋ NO / wait" color="#E5384F" onPress={() => onControl('decision', { answer: 'no' })} flex />
@@ -321,7 +319,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
       <View style={styles.card}>
         <View style={[styles.cardHeaderAccent, { backgroundColor: '#B04BE0' }]} />
         <Text style={styles.cardSectionTitle}>💬 Conversation (robot ↔ person)</Text>
-        <Text style={g.small}>The person can talk to Gigi out loud. You can also type what they say here (useful for testing or when it is noisy).</Text>
+        <Text style={g.small}>The person can talk to Guider-We out loud. You can also type what they say here (useful for testing or when it is noisy).</Text>
         <View style={g.chat}>
           {guideTranscript.length === 0 ? (
             <Text style={g.small}>No conversation yet. Try: “take me to the door”, “what do you see?”, “stop”, “help”.</Text>
@@ -341,7 +339,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
             style={[styles.input, { flex: 1, marginBottom: 0 }]}
             value={talkText}
             onChangeText={setTalkText}
-            placeholder="Say something to Gigi as the person…"
+            placeholder="Say something to Guider-We as the person…"
             placeholderTextColor="#8A86A8"
             onSubmitEditing={() => { if (talkText.trim()) { onControl('text', { text: talkText.trim() }); setTalkText(''); } }}
           />
@@ -352,7 +350,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
             style={[styles.input, { flex: 1, marginBottom: 0 }]}
             value={draft._say || ''}
             onChangeText={(v) => setDraft((p) => ({ ...p, _say: v }))}
-            placeholder="Make Gigi say… (operator)"
+            placeholder="Make Guider-We say… (operator)"
             placeholderTextColor="#8A86A8"
           />
           <Btn label="Speak" color="#48446B" off={!isGuideRunning || !(draft._say || '').trim()} onPress={() => { onControl('say', { text: draft._say }); setDraft((p) => ({ ...p, _say: '' })); }} />
@@ -381,7 +379,11 @@ export const GuideView: React.FC<GuideViewProps> = ({
       {/* ---------------- Settings ---------------- */}
       <View style={styles.card}>
         <View style={[styles.cardHeaderAccent, { backgroundColor: '#48446B' }]} />
-        <Text style={styles.cardSectionTitle}>⚙️ Guide settings (saved on the robot)</Text>
+        <Text style={styles.cardSectionTitle}>⚙️ Guide settings</Text>
+        <Text style={g.note}>
+          ❄️ Cold start: every time guide mode starts, all parameters are reset to their defaults. Changes you save here apply to the
+          running session only{isGuideRunning ? '' : ' – start guide mode to change them'}.
+        </Text>
         <Text style={styles.inputLabel}>Camera points…</Text>
         <Toggle value={draft.camera_facing} onChange={(v) => setDraft((p) => ({ ...p, camera_facing: v }))}
           labels={[['forward', 'Forward (where the person walks)'], ['user', 'At the person (mirror)']]} />
@@ -409,9 +411,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
             <TextInput style={styles.input} value={draft.speak_interval} onChangeText={(v) => setDraft((p) => ({ ...p, speak_interval: v }))} keyboardType="decimal-pad" />
           </View>
         </View>
-        <Text style={styles.inputLabel}>Default destination at start (empty = Gigi asks)</Text>
-        <TextInput style={styles.input} value={draft.target} onChangeText={(v) => setDraft((p) => ({ ...p, target: v }))} placeholder="(ask the person)" placeholderTextColor="#8A86A8" />
-        <Btn label="💾 SAVE SETTINGS TO GIGI" onPress={saveSettings} />
+        <Btn label="💾 APPLY TO THIS SESSION" onPress={saveSettings} off={!isGuideRunning} />
       </View>
 
       {/* ---------------- Event log ---------------- */}
@@ -438,28 +438,28 @@ export const GuideView: React.FC<GuideViewProps> = ({
         {showRequirements && (
           <View>
             <Text style={g.h}>What’s new</Text>
-            <Text style={g.li}>• Camera guidance: Gigi finds the destination in the camera and says “turn left / slightly right / straight ahead / almost there”.</Text>
-            <Text style={g.li}>• Pat on arrival: when the target is centred and close for a few frames, Gigi pats the person with its arm and says “You have reached the …”.</Text>
+            <Text style={g.li}>• Camera guidance: Guider-We finds the destination in the camera and says “turn left / slightly right / straight ahead / almost there”.</Text>
+            <Text style={g.li}>• Pat on arrival: when the target is centred and close for a few frames, Guider-We pats the person with its arm and says “You have reached the …”.</Text>
             <Text style={g.li}>• Indoor + outdoor vision: YOLO11 (COCO: stop sign, traffic light, car, bus, bicycle, person, chair, bench, toilet…) or the fine-tuned guide model (door, stairs, elevator, exit sign, crosswalk, curb, pole, trash can…). Runs on the RK3588 NPU when an .rknn model is installed.</Text>
             <Text style={g.li}>• Exact locations: printable ArUco markers mapped to place names (kitchen = marker 1, classroom = marker 2…).</Text>
             <Text style={g.li}>• Conversation: “take me to the door”, “where is the exit”, “what do you see”, “stop”, “continue”, “help”, “goodbye”. Optional LLM small talk.</Text>
             <Text style={g.li}>• Feedback motor: a second motor buzzes distinct patterns for emergency (vehicle/stairs in path), alert (stop sign, bike, dog) and decision-taking (“Stop sign – wait or continue?” answered by voice or here).</Text>
 
             <Text style={g.h}>Hardware requirements</Text>
-            <Text style={g.li}>• Gigi (Orange Pi 5 Pro) with calibrated arm servos (pat uses right_elbow + right_shoulder by default).</Text>
+            <Text style={g.li}>• Guider-We robot (Orange Pi 5 Pro) with calibrated arm servos (pat uses right_elbow + right_shoulder by default).</Text>
             <Text style={g.li}>• USB camera facing where the person walks (or set “At the person” above).</Text>
             <Text style={g.li}>• Alert motor: 3–6 V vibration/DC motor + L298N. IN1 → GPIO4_B2 (line 10), IN2 → GPIO4_B3 (line 11), ENA → GPIO4_C0 (line 16) on /dev/gpiochip4, remove the ENA jumper, common ground, separate motor supply. Or use a spare PCA9685 channel (15) with a small servo.</Text>
-            <Text style={g.li}>• Speaker + microphone (already on Gigi) for the conversation.</Text>
+            <Text style={g.li}>• Speaker + microphone (already on the robot) for the conversation.</Text>
 
             <Text style={g.h}>Software requirements</Text>
-            <Text style={g.li}>• Updated Gigi code with gigi/guide and activities/guide_mode (Bluetooth settings unchanged).</Text>
+            <Text style={g.li}>• Updated robot code with gigi/guide and activities/guide_mode (Bluetooth settings unchanged).</Text>
             <Text style={g.li}>• Vision model in ~/Code/gigi/Resources: guide_vision.onnx (+ .labels.json) or yolo11n.onnx; optional guide_vision.rknn for the NPU. Build with tools/train_guide_vision.py.</Text>
             <Text style={g.li}>• libgpiod tools (gpioset) for the L298N alert motor: sudo apt install gpiod.</Text>
             <Text style={g.li}>• OpenCV with the aruco module (opencv-python ≥ 4.8) and onnxruntime (recommended).</Text>
 
             <Text style={g.h}>Safety</Text>
             <Text style={g.li}>• Guide mode is an assistive prototype – always test with a sighted helper nearby. It does not replace a cane, guide dog or traffic judgement.</Text>
-            <Text style={g.li}>• Emergency cues fire on the motor immediately, even while Gigi is talking.</Text>
+            <Text style={g.li}>• Emergency cues fire on the motor immediately, even while Guider-We is talking.</Text>
           </View>
         )}
       </View>
