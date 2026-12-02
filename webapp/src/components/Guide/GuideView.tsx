@@ -17,7 +17,8 @@ import { ConnectionStatus } from '../../types';
  *  - camera guidance with spoken directions + a pat when the person arrives
  *  - indoor + outdoor vision (stop signs, vehicles, stairs, doors ...)
  *  - robot <-> person conversation (typed here or spoken to the robot)
- *  - alert motor feedback for emergency / alert / decision-taking phases
+ *  - right-hand feedback: a pat on arrival, a tap for alerts, and the spoken
+ *    warning "Stop! Stop! Stop!" for emergencies (no extra motors)
  * Everything travels over the existing Bluetooth / Wi-Fi link using the
  * daemon commands guide_status, guide_config and guide_control.
  */
@@ -49,12 +50,10 @@ export interface GuideViewProps {
 }
 
 const QUICK_TARGETS = ['door', 'exit', 'chair', 'stairs', 'table', 'elevator', 'toilet', 'kitchen', 'classroom'];
-const PATTERNS: { key: string; label: string; color: string; meaning: string }[] = [
-  { key: 'emergency', label: '🚨 Emergency', color: '#E5384F', meaning: '3 long strong buzzes – stop now' },
-  { key: 'alert', label: '⚠️ Alert', color: '#F08C00', meaning: '3 short buzzes – hazard nearby' },
-  { key: 'decision', label: '❓ Decision', color: '#5E43F3', meaning: '2 quick taps – please decide' },
-  { key: 'confirm', label: '✔️ Confirm', color: '#1F9D6B', meaning: '1 medium buzz – decision accepted' },
-  { key: 'arrived', label: '🏁 Arrived', color: '#0E8BD8', meaning: '1 short buzz + pat – you are there' },
+const HAND_ACTIONS: { key: string; label: string; color: string; meaning: string }[] = [
+  { key: 'pat', label: '🤚 Test pat', color: '#1F9D6B', meaning: 'gentle right-hand pat – you have arrived' },
+  { key: 'tap', label: '✋ Test tap', color: '#F08C00', meaning: 'quick firm right-hand taps – hazard nearby (stop sign, bike, dog…)' },
+  { key: 'warn', label: '🚨 Stop warning', color: '#E5384F', meaning: 'tap + Gigi says “Stop! Stop! Stop!” – emergency (vehicle or stairs in the path, or “help”)' },
 ];
 
 const STATE_META: Record<string, { label: string; color: string; icon: string }> = {
@@ -118,8 +117,6 @@ export const GuideView: React.FC<GuideViewProps> = ({
         center_tolerance: String(guideConfig.center_tolerance ?? 0.15),
         hazards_enabled: guideConfig.hazards_enabled ?? true,
         use_llm: guideConfig.use_llm ?? false,
-        pat_motor: guideConfig.pat_motor ?? 'right_elbow',
-        alert_type: guideConfig.alert_motor?.type ?? 'none',
         speak_interval: String(guideConfig.speak_interval ?? 3),
       });
     }
@@ -159,9 +156,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
       center_tolerance: parseFloat(draft.center_tolerance) || 0.15,
       hazards_enabled: !!draft.hazards_enabled,
       use_llm: !!draft.use_llm,
-      pat_motor: draft.pat_motor,
       speak_interval: parseFloat(draft.speak_interval) || 3,
-      alert_motor: { type: draft.alert_type },
     });
   };
 
@@ -194,7 +189,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
       <View style={styles.card}>
         <View style={[styles.cardHeaderAccent, { backgroundColor: meta.color }]} />
         <Text accessibilityRole="header" aria-level={2} style={styles.cardSectionTitle}>
-          🧭 Guide Mode – camera guidance, pat & alert motor
+          🧭 Guide Mode – camera guidance, right-hand pat & tap
         </Text>
         <View style={g.rowWrap}>
           <View style={[g.pill, { borderColor: meta.color }]}>
@@ -212,7 +207,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
             </Text>
           </View>
           <View style={[g.pill, { borderColor: '#A3A0BA' }]}>
-            <Text style={[g.pillText, { color: '#48446B' }]}>📳 {feedback.alert_driver || guideConfig?.alert_motor?.type || '—'}</Text>
+            <Text style={[g.pillText, { color: '#48446B' }]}>✋ right hand{feedback.hand_available === false ? ' (sim)' : ''}</Text>
           </View>
         </View>
 
@@ -221,7 +216,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
         )}
         {connected && isRobotCalibrated === false && (
           <TouchableOpacity onPress={onCalibrate}>
-            <Text style={[g.note, { color: '#E5384F' }]}>⚠️ Motors are uncalibrated – the pat (arm servo) is locked. Tap to calibrate.</Text>
+            <Text style={[g.note, { color: '#E5384F' }]}>⚠️ Motors are uncalibrated – the right-hand pat/tap is locked (voice warnings still work). Tap to calibrate.</Text>
           </TouchableOpacity>
         )}
         {connected && guideModelInfo && !guideModelInfo.present && (
@@ -401,22 +396,22 @@ export const GuideView: React.FC<GuideViewProps> = ({
         </View>
       </View>
 
-      {/* ---------------- Feedback motors ---------------- */}
+      {/* ---------------- Right-hand feedback ---------------- */}
       <View style={styles.card}>
         <View style={[styles.cardHeaderAccent, { backgroundColor: '#F08C00' }]} />
-        <Text style={styles.cardSectionTitle}>📳 Feedback motors</Text>
+        <Text style={styles.cardSectionTitle}>✋ Right-hand feedback</Text>
         <Text style={g.small}>
-          The pat uses the calibrated arm servo ({guideConfig?.pat_motor || 'right_elbow'}). The second “alert motor” (L298N vibration/DC motor by default) signals emergency, alert and decision phases.
-          Tests work while guide mode runs or when the robot is idle.
+          No extra motors: Guider-We uses its calibrated right arm. The left arm is kept for the hello wave.
+          “Pat” and “Tap” work while guide mode runs or when the robot is idle; “Stop warning” needs guide mode running.
         </Text>
         <View style={g.rowWrap}>
-          <Btn label="🤚 Test pat" color="#1F9D6B" onPress={() => onControl('pat')} off={isRobotCalibrated === false} />
-          {PATTERNS.map((p) => (
-            <Btn key={p.key} label={p.label} color={p.color} onPress={() => onControl('cue', { pattern: p.key })} />
+          {HAND_ACTIONS.map((a) => (
+            <Btn key={a.key} label={a.label} color={a.color} onPress={() => onControl(a.key)}
+              off={isRobotCalibrated === false && a.key !== 'warn' || (a.key === 'warn' && !isGuideRunning)} />
           ))}
         </View>
-        {PATTERNS.map((p) => (
-          <Text key={p.key} style={g.small}>• <Text style={{ color: p.color, fontWeight: '700' }}>{p.key}</Text>: {p.meaning}</Text>
+        {HAND_ACTIONS.map((a) => (
+          <Text key={a.key} style={g.small}>• <Text style={{ color: a.color, fontWeight: '700' }}>{a.key}</Text>: {a.meaning}</Text>
         ))}
       </View>
 
@@ -431,12 +426,6 @@ export const GuideView: React.FC<GuideViewProps> = ({
         <Text style={styles.inputLabel}>Camera points…</Text>
         <Toggle value={draft.camera_facing} onChange={(v) => setDraft((p) => ({ ...p, camera_facing: v }))}
           labels={[['forward', 'Forward (where the person walks)'], ['user', 'At the person (mirror)']]} />
-        <Text style={styles.inputLabel}>Pat arm</Text>
-        <Toggle value={draft.pat_motor} onChange={(v) => setDraft((p) => ({ ...p, pat_motor: v }))}
-          labels={[['right_elbow', 'Right arm'], ['left_elbow', 'Left arm']]} />
-        <Text style={styles.inputLabel}>Alert motor driver (off by default – enable only if the motor has its own power supply)</Text>
-        <Toggle value={draft.alert_type} onChange={(v) => setDraft((p) => ({ ...p, alert_type: v }))}
-          labels={[['none', 'Off (safe)'], ['l298n', 'L298N DC/vibration'], ['servo', 'Spare servo ch.']]} />
         <Text style={styles.inputLabel}>Hazard warnings (stop signs, vehicles, stairs…)</Text>
         <Toggle value={draft.hazards_enabled} onChange={(v) => setDraft((p) => ({ ...p, hazards_enabled: v }))} labels={[[true, 'On'], [false, 'Off']]} />
         <Text style={styles.inputLabel}>Free-form chat with LLM (needs Ollama/OpenAI on robot)</Text>
@@ -487,23 +476,22 @@ export const GuideView: React.FC<GuideViewProps> = ({
             <Text style={g.li}>• Indoor + outdoor vision: YOLO11 (COCO: stop sign, traffic light, car, bus, bicycle, person, chair, bench, toilet…) or the fine-tuned guide model (door, stairs, elevator, exit sign, crosswalk, curb, pole, trash can…). Runs on the RK3588 NPU when an .rknn model is installed.</Text>
             <Text style={g.li}>• Exact locations: printable ArUco markers mapped to place names (kitchen = marker 1, classroom = marker 2…).</Text>
             <Text style={g.li}>• Conversation: “take me to the door”, “where is the exit”, “what do you see”, “stop”, “continue”, “help”, “goodbye”. Optional LLM small talk.</Text>
-            <Text style={g.li}>• Feedback motor: a second motor buzzes distinct patterns for emergency (vehicle/stairs in path), alert (stop sign, bike, dog) and decision-taking (“Stop sign – wait or continue?” answered by voice or here).</Text>
+            <Text style={g.li}>• Feedback with the right hand only: a pat on arrival, quick taps for alerts (stop sign, bike, dog), and for emergencies (vehicle or stairs in the path) a tap plus “Stop! Stop! Stop!” through the speaker. At stop signs, traffic lights and stairs Guider-We asks “wait or continue?” (answer by voice or here).</Text>
 
             <Text style={g.h}>Hardware requirements</Text>
             <Text style={g.li}>• Guider-We robot (Orange Pi 5 Pro) with calibrated arm servos (pat uses right_elbow + right_shoulder by default).</Text>
             <Text style={g.li}>• USB camera facing where the person walks (or set “At the person” above).</Text>
-            <Text style={g.li}>• Alert motor: 3–6 V vibration/DC motor + L298N. IN1 → GPIO4_B2 (line 10), IN2 → GPIO4_B3 (line 11), ENA → GPIO4_C0 (line 16) on /dev/gpiochip4, remove the ENA jumper, common ground, separate motor supply. Or use a spare PCA9685 channel (15) with a small servo.</Text>
+            <Text style={g.li}>• No extra motor is needed. The right arm (right_shoulder + right_elbow) does the pat/tap; the left arm does the hello wave.</Text>
             <Text style={g.li}>• Speaker + microphone (already on the robot) for the conversation.</Text>
 
             <Text style={g.h}>Software requirements</Text>
             <Text style={g.li}>• Updated robot code with gigi/guide and activities/guide_mode (Bluetooth settings unchanged).</Text>
             <Text style={g.li}>• Vision model in ~/Code/gigi/Resources: guide_vision.onnx (+ .labels.json) or yolo11n.onnx; optional guide_vision.rknn for the NPU. Build with tools/train_guide_vision.py.</Text>
-            <Text style={g.li}>• libgpiod tools (gpioset) for the L298N alert motor: sudo apt install gpiod.</Text>
             <Text style={g.li}>• OpenCV with the aruco module (opencv-python ≥ 4.8) and onnxruntime (recommended).</Text>
 
             <Text style={g.h}>Safety</Text>
             <Text style={g.li}>• Guide mode is an assistive prototype – always test with a sighted helper nearby. It does not replace a cane, guide dog or traffic judgement.</Text>
-            <Text style={g.li}>• Emergency cues fire on the motor immediately, even while Guider-We is talking.</Text>
+            <Text style={g.li}>• The emergency tap starts immediately, even while Guider-We is talking; “Stop! Stop! Stop!” follows through the speaker.</Text>
           </View>
         )}
       </View>

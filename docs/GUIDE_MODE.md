@@ -1,37 +1,31 @@
-# 🧭 Gigi Guide Mode
+# 🧭 Guider-We Guide Mode
 
-Camera guidance, a pat when you arrive, an alert motor for emergencies, and
-a conversation between Gigi and the person.
+Camera guidance, a right-hand pat when you arrive, a right-hand tap plus a
+spoken **"Stop! Stop! Stop!"** for emergencies, and a conversation between the
+robot and the person. **No extra motors** are used.
 
 | Feature | What happens |
 |---|---|
-| **Camera guidance** | Gigi finds the destination in its camera and says *"Turn a little left… keep going straight… almost there"*. |
-| **Pat on arrival** | When the target is centred and close for a few frames, Gigi raises its arm and pats the person (calibrated `right_elbow` + `right_shoulder` servos), and says *"You have reached the door!"*. |
-| **Indoor + outdoor vision** | YOLO11 (COCO: stop sign, traffic light, car, bus, bicycle, person, chair, bench, toilet, …) or the fine-tuned guide model (adds door, stairs, elevator, exit sign, crosswalk, curb, pole, trash can, wet-floor sign …). Uses the RK3588 NPU with an `.rknn` model. |
+| **Camera guidance** | The robot finds the destination in its camera and says *"Turn a little left… keep going straight… almost there"*. |
+| **Pat on arrival** | When the target is centred and close for a few frames, the **right arm** gives a gentle pat and the robot says *"You have reached the door!"*. |
+| **Alerts** | Stop sign, traffic light, bicycle, dog, obstacle → quick **right-hand taps** + a spoken warning. |
+| **Emergencies** | Vehicle or stairs right in the path, or the person says *"help"* → right-hand taps (start immediately, even while talking) + **"Stop! Stop! Stop!"** through the speaker. |
+| **Decision phase** | At a stop sign, traffic light or stairs the robot asks *"Do you want to wait here, or continue carefully?"*. The person answers by voice (or the operator taps YES/NO in the app). |
+| **Indoor + outdoor vision** | `Resources/guide_vision.onnx`, a YOLO11n trained on Google Open Images for 32 indoor + outdoor classes (door, stairs, stop sign, traffic light & sign, vehicles, people, furniture …). Falls back to COCO `yolo11n.onnx`. |
 | **Exact locations** | Printable ArUco markers mapped to place names (`kitchen` = marker 1, `classroom` = marker 2). |
-| **Conversation** | *"take me to the door"*, *"where is the exit"*, *"what do you see"*, *"stop"*, *"continue"*, *"help"*, *"goodbye"*. Optional LLM small talk. |
-| **Alert motor** (second motor) | Distinct vibration patterns for the **emergency**, **alerting**, and **decision-taking** phases. |
-| **Decision phase** | At a stop sign, traffic light, crosswalk or stairs, Gigi buzzes the *decision* pattern and asks *"Do you want to wait here, or continue carefully?"*. The person answers by voice (or the operator taps YES/NO in the app). |
-
-## Alert-motor patterns
-
-| Pattern | When | Rhythm |
-|---|---|---|
-| `emergency` | Vehicle or stairs right in the path, or the person says "help" | 3 long, strong buzzes (fires immediately, even while Gigi is talking) |
-| `alert` | Stop sign, traffic light, bicycle, dog, obstacle | 3 short buzzes |
-| `decision` | Gigi needs a yes/no decision | 2 quick taps |
-| `confirm` | Decision accepted ("yes, continue") | 1 medium buzz |
-| `arrived` | Destination reached (together with the pat) | 1 short buzz |
+| **Conversation** | *"take me to the door"*, *"door"*, *"where is the exit"*, *"what do you see"*, *"stop"*, *"continue"*, *"help"*, *"goodbye"*. Optional LLM small talk. |
+| **Arms** | Right arm = pat / tap feedback. Left arm = the hello wave at start-up. |
 
 ## State machine
 
 ```
-conversation ──"take me to the door"──▶ guiding ──target close & centred──▶ arrived (pat + buzz) ──▶ conversation
+conversation ──"take me to the door"──▶ guiding ──target close & centred──▶ arrived (right-hand pat) ──▶ conversation
      ▲                                     │  ▲
      │                     hazard w/ question│  │"yes"
      │                                     ▼  │
      └──── "continue" ◀── paused ◀──"no"/timeout── decision
-"help" from anywhere ──▶ emergency buzz + spoken help ──▶ conversation
+"help" from anywhere ──▶ right-hand tap + spoken help ──▶ conversation
+emergency hazard (any phase) ──▶ right-hand tap + "Stop! Stop! Stop! …"
 ```
 
 ---
@@ -40,26 +34,19 @@ conversation ──"take me to the door"──▶ guiding ──target close & c
 
 **Hardware**
 
-* Gigi (Orange Pi 5 Pro) with **calibrated** arm servos (the pat uses them).
+* The robot (Orange Pi 5 Pro) with **calibrated** arm servos. Without
+  calibration the pat/tap are skipped but all voice warnings still work.
 * USB camera pointing where the person walks. If the camera faces the person
   instead, set *Camera points → At the person* in the app (mirrors left/right).
-* **Alert motor** (pick one; **off by default** – choose it under *Guide settings →
-  Alert motor driver* only after the motor has its **own power supply** with a
-  shared ground, otherwise the current draw can power off the Orange Pi):
-  * *L298N + small DC/vibration motor*: IN1 → GPIO line 10 (GPIO4_B2),
-    IN2 → line 11 (GPIO4_B3), ENA → line 16 (GPIO4_C0) on `/dev/gpiochip4`.
-    Remove the ENA jumper, share ground with the Orange Pi, power the motor
-    from its own supply. Same wiring as `gigi-verify dc_motor`.
-  * *Spare servo*: PCA9685 channel 15 (set *Alert motor driver → Spare servo* in the app).
-* Speaker + microphone (already on Gigi).
+* Speaker + microphone (already on the robot).
+* **No extra feedback motor, L298N or GPIO wiring.**
 
 **Software (on the robot)**
 
-* This version of the Gigi code (`src/gigi/guide`, `src/gigi/activities/guide_mode`).
-* `sudo apt install gpiod` (provides `gpioset` for the L298N).
+* This version of the code (`src/gigi/guide`, `src/gigi/activities/guide_mode`).
 * `pip install onnxruntime` (recommended; OpenCV DNN is the fallback).
-* A vision model in `~/Code/gigi/Resources/` (see below). Without one, guide
-  mode still works with ArUco markers.
+* The vision model `Resources/guide_vision.onnx` + `guide_vision.labels.json`.
+  Without a model, guide mode still works with ArUco markers.
 
 Bluetooth settings are **unchanged**; the new features use new JSON commands
 on the existing link (`guide_status`, `guide_config`, `guide_control`).
@@ -88,7 +75,7 @@ cd ~/Code/gigi && git fetch origin claude/wonderful-tesla-2065p0 && git checkout
 ```
 
 ```bash
-sudo apt install -y gpiod && pip install onnxruntime
+pip install onnxruntime
 ```
 
 ```bash
@@ -137,21 +124,18 @@ Check what the robot will load:
 python -m gigi.guide.detector --image some_photo.jpg
 ```
 
-### 3. Test the motors
-
-```bash
-python -m gigi.guide.feedback test alert
-```
-
-```bash
-python -m gigi.guide.feedback test emergency
-```
+### 3. Test the right-hand feedback (needs calibrated motors)
 
 ```bash
 python -m gigi.guide.feedback test pat
 ```
 
-(or use the *Feedback motors* buttons in the app's **🧭 Guide Mode** tab).
+```bash
+python -m gigi.guide.feedback test tap
+```
+
+(or use the *✋ Right-hand feedback* buttons in the app's **🧭 Guide Mode** tab;
+*🚨 Stop warning* there taps and says "Stop! Stop! Stop!" while guide mode runs).
 
 ### 4. Print location markers (optional)
 
@@ -191,7 +175,7 @@ GIGI_IS_ROBOT=false python -m gigi.guide.session --sim --camera 0 --text
 GIGI_IS_ROBOT=false python -m gigi.guide.session --sim --video hallway.mp4 --say "take me to the door"
 ```
 
-Speech is printed, motors are simulated, `--text` lets you type replies.
+Speech is printed, the hand is simulated, `--text` lets you type replies.
 
 ### 7. Run the tests
 
@@ -207,11 +191,11 @@ python -m unittest tests/test_guide_mode.py
 |---|---|
 | `{"command":"guide_status"}` | Current state, target, guidance, hazard, detections, config, model info. |
 | `{"command":"guide_config","config":{...}}` | Read (no `config`) or merge-and-save settings. |
-| `{"command":"guide_control","action":"set_target","target":"door"}` | Actions: `set_target`, `text` (person's words), `say`, `pause`, `resume`, `describe`, `pat`, `cue` (`pattern`), `decision` (`answer`: yes/no), `help`, `stop`. `pat`/`cue` also work when guide mode isn't running (motor test). |
+| `{"command":"guide_control","action":"set_target","target":"door"}` | Actions: `set_target`, `text` (person's words), `say`, `pause`, `resume`, `describe`, `pat`, `tap`, `warn` (tap + "Stop! Stop! Stop!"), `decision` (`answer`: yes/no), `help`, `stop`. `pat`/`tap` also work when guide mode isn't running (hand test). |
 
 While guide mode runs, the robot pushes `{"status":"guide_event","event":...}`
 messages (`state`, `said`, `heard`, `guidance`, `hazard`, `decision`, `arrived`,
-`pat`, `alert_motor`, `status`, …) which the app's Guide tab displays live.
+`pat`, `tap`, `status`, …) which the app's Guide tab displays live.
 
 ## Files
 
@@ -219,13 +203,15 @@ messages (`state`, `said`, `heard`, `guidance`, `hazard`, `decision`, `arrived`,
 |---|---|
 | `src/gigi/guide/detector.py` | YOLO (ONNX/RKNN) + ArUco detection, generic YOLOv8/11/World decoding |
 | `src/gigi/guide/navigator.py` | Directions, arrival detection, hazard rules |
-| `src/gigi/guide/feedback.py` | Pat (servo) + alert motor (L298N / servo) patterns |
+| `src/gigi/guide/feedback.py` | Right-hand pat (arrival) and tap (alerts) |
 | `src/gigi/guide/dialogue.py` | Intent parsing, scene description, LLM fallback |
 | `src/gigi/guide/session.py` | State machine, robot/sim I/O |
 | `src/gigi/guide/events.py` | Events to the app, control queue |
 | `src/gigi/activities/guide_mode/guide_mode.py` | Daemon-launchable activity |
 | `src/gigi/core/daemon.py` | New `guide_*` commands + event relay (BT code untouched) |
+| `tools/prepare_openimages_guide.py` | Build the indoor + outdoor dataset from Open Images |
 | `tools/train_guide_vision.py` | Train / export the indoor+outdoor model |
+| `src/gigi/expression/gesture_definitions.py` | `wave_hello` = left-arm wave |
 | `webapp/` | Updated gigi-app website with the **🧭 Guide Mode** tab |
 
 ## Installing on the robot over Bluetooth (from the website)
@@ -272,8 +258,8 @@ In guide mode the robot introduces itself as **Guider-We** (`ROBOT_NAME` in
 
 `data/guide/config.json` (or the app's settings card): `arrival_area`
 (bigger = must get closer before the pat), `center_tolerance`,
-`speak_interval`, `hazard_cooldown`, `camera_facing`, `pat_motor`,
-`alert_motor`, `places`, `use_llm`.
+`speak_interval`, `hazard_cooldown`, `camera_facing`, `pat_motor`
+(right-arm joint), `places`, `use_llm`.
 
 > ⚠️ Guide mode is an assistive **prototype**. Always test with a sighted
 > helper nearby; it does not replace a cane, a guide dog or traffic judgement.

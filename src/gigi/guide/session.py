@@ -12,13 +12,17 @@ Phases (``GuideSession.state``)::
                   |   +-- "continue" ----------- | decision  | -- "no"/timeout --> paused  |
                   |                              +-----------+                             |
                   +------------------------------------------------------------------------+
-            "help" from any phase -> help (emergency motor + spoken help) -> conversation
+            "help" from any phase -> help (right-hand tap + spoken help) -> conversation
+
+Feedback (no extra motors): the RIGHT hand pats on arrival and taps for
+alerts; every emergency is spoken as "Stop! Stop! Stop! ..." through the
+speaker. The left arm is kept for the hello wave.
 
 Threads:
 
 * **Perception thread** - grabs frames, runs :class:`GuideDetector`, rates
-  hazards and fires the *alert motor* immediately for emergencies (so the
-  haptic warning is never delayed by speech).
+  hazards and starts the right-hand tap immediately for emergencies (so the
+  touch warning is never delayed by speech).
 * **Main thread** - conversation, guidance speech, pat, decisions, and app
   control commands (speech/face rendering must stay on the main thread).
 
@@ -47,12 +51,16 @@ from gigi.guide.config import GuideConfig, cold_start_config, cold_start_enabled
 from gigi.guide.detector import Detection, GuideDetector
 from gigi.guide.dialogue import ROBOT_NAME, GuideDialogue, Intent, describe_scene, parse_decision, parse_intent
 from gigi.guide.events import ControlQueue, EventReporter
-from gigi.guide.feedback import PATTERNS, FeedbackController
-from gigi.guide.navigator import GuidanceUpdate, HazardAssessor, HazardEvent, Navigator, resolve_target
+from gigi.guide.feedback import FeedbackController
+from gigi.guide.navigator import STOP_WARNING, GuidanceUpdate, HazardAssessor, HazardEvent, Navigator, resolve_target
 
 logger = logging.getLogger("gigi.guide.session")
 
 STATES = ("conversation", "guiding", "decision", "arrived", "paused", "help", "stopped")
+
+# A hazard older than this when the main thread gets to it is not spoken:
+# the scene has changed and a fresher detection will follow if it is real.
+HAZARD_MAX_AGE = 4.0
 
 
 # --------------------------------------------------------------------------
@@ -90,6 +98,16 @@ class GigiRobotIO(GuideIO):
         self.movement = getattr(robot, "movement", None)
         self._own_vision = False
         vision = getattr(robot, "vision", None)
+        if vision is not None and hasattr(vision, "set_processing_flags"):
+            # Guide mode only needs camera frames. Face recognition / emotion
+            # analysis are heavy (they start as soon as a face is close to the
+            # camera) and are not used here, so switch them off.
+            try:
+                vision.set_processing_flags(
+                    {"face_detection": 0, "face_recognition": 0, "emotion": 0, "gesture": 0}
+                )
+            except Exception as exc:
+                logger.warning("Could not reduce vision workload: %s", exc)
         if vision is not None and getattr(vision, "latest_frame", None) is None:
             try:
                 vision.run_vision()
@@ -161,7 +179,7 @@ class SimIO(GuideIO):
 
     def say(self, text: str) -> None:
         self.spoken.append(text)
-        self.out(f"GIGI 🤖: {text}")
+        self.out(f"GUIDER-WE 🤖: {text}")
 
     def listen(self, timeout: float) -> str:
         if self.script:
@@ -203,8 +221,7 @@ class SimIO(GuideIO):
 
 class GuideSession:
     def __init__(self, io: GuideIO, cfg: GuideConfig | None = None, detector: Any = None,
-                 reporter: EventReporter | None = None, control: ControlQueue | None = None,
-                 simulate_motors: bool | None = None) -> None:
+                 reporter: EventReporter | None = None, control: ControlQueue | None = None) -> None:
         self.io = io
         self.cfg = cfg or load_guide_config()
         self.detector = detector if detector is not None else GuideDetector.from_config(self.cfg)
@@ -213,7 +230,7 @@ class GuideSession:
         self.dialogue = GuideDialogue(self.cfg.use_llm)
         self.mirror = str(self.cfg.camera_facing).lower() == "user"
         self.hazards = HazardAssessor(self.cfg.hazard_cooldown, mirror=self.mirror)
-        self.feedback = FeedbackController(io.movement, self.cfg, simulate=simulate_motors,
+        self.feedback = FeedbackController(io.movement, self.cfg,
                                            on_event=lambda kind, detail: self.reporter.emit(kind, detail=detail))
         self.state = "conversation"
         self.navigator: Navigator | None = None
@@ -292,8 +309,8 @@ class GuideSession:
                 ignore = self.navigator.target.labels if self.navigator else set()
                 hz = self.hazards.assess(dets, now, ignore_labels=ignore)
                 if hz is not None:
-                    if hz.severity == "emergency" and hz.buzz:
-                        self.feedback.cue("emergency")  # immediate, independent of speech
+                    if hz.severity == "emergency" and hz.tap:
+                        self.feedback.tap()  # immediate, independent of speech
                     self._hazard_q.put(hz)
             self._stop.wait(max(0.0, period - (time.time() - start)))
 
@@ -308,8 +325,8 @@ class GuideSession:
             ignore = self.navigator.target.labels if self.navigator else set()
             hz = self.hazards.assess(dets, ignore_labels=ignore)
             if hz is not None:
-                if hz.severity == "emergency" and hz.buzz:
-                    self.feedback.cue("emergency")
+                if hz.severity == "emergency" and hz.tap:
+                    self.feedback.tap()
                 self._hazard_q.put(hz)
 
     # -- target handling ------------------------------------------------------------
@@ -353,10 +370,11 @@ class GuideSession:
             self.say(describe_scene(dets, self.mirror))
         elif action == "pat":
             self.feedback.pat()
-        elif action in ("cue", "alert") and str(cmd.get("pattern", "alert")) in PATTERNS:
-            self.feedback.cue(str(cmd.get("pattern", "alert")))
-        elif action in PATTERNS:
-            self.feedback.cue(action)
+        elif action == "tap":
+            self.feedback.tap()
+        elif action == "warn":  # operator emergency: tap + "Stop! Stop! Stop!"
+            self.feedback.tap()
+            self.say(STOP_WARNING)
         elif action == "decision":
             answer = str(cmd.get("answer", "")).lower()
             if answer in ("yes", "no"):
@@ -395,7 +413,7 @@ class GuideSession:
 
     # -- phases ---------------------------------------------------------------------------
     def enter_help(self) -> None:
-        self.feedback.cue("emergency")
+        self.feedback.tap()
         self.set_state("help")
         self.reporter.emit("help", message="Person asked for help")
         self.say(self.dialogue.help_message())
@@ -449,10 +467,9 @@ class GuideSession:
             self.handle_intent(parse_intent(text))
 
     def run_decision(self, hz: HazardEvent) -> None:
-        """Decision-taking phase: cue, ask, listen, act."""
+        """Decision-taking phase: ask, listen, act."""
         self.pending_decision = hz
         self.set_state("decision")
-        self.feedback.cue("decision")
         self.say(hz.decision or "Do you want to continue?")
         deadline = time.time() + self.cfg.decision_timeout
         answer = None
@@ -478,7 +495,6 @@ class GuideSession:
         # Don't ask about the same stop sign / crossing again right away.
         self.hazards.snooze(hz.label, 30.0)
         if answer == "yes":
-            self.feedback.cue("confirm")
             self.say("Okay, let's continue carefully.")
             self.set_state("guiding" if self.navigator else "conversation")
         else:
@@ -491,10 +507,12 @@ class GuideSession:
         handled_decision = False
         while not self._hazard_q.empty():
             hz = self._hazard_q.get_nowait()
+            if time.time() - hz.timestamp > HAZARD_MAX_AGE:
+                continue  # stale: queued while Gigi was talking or listening
             self.last_hazard = hz
             self.reporter.emit("hazard", **hz.to_dict())
-            if hz.severity == "alert" and hz.buzz:
-                self.feedback.cue("alert")
+            if hz.severity == "alert" and hz.tap:
+                self.feedback.tap()
             if self.state in ("guiding", "conversation", "arrived") or hz.severity == "emergency":
                 self.say(hz.message)
             if hz.decision and self.state == "guiding" and not handled_decision:
@@ -530,8 +548,7 @@ class GuideSession:
 
     def on_arrived(self) -> None:
         self.set_state("arrived")
-        self.feedback.pat()                 # the pat
-        self.feedback.cue("arrived")        # plus a short buzz on the feedback motor
+        self.feedback.pat()                 # gentle right-hand pat
         self.reporter.emit("arrived", target=self.target_name)
         self.say(self.dialogue.arrived(self.target_name))
         self.navigator = None
@@ -594,7 +611,7 @@ class GuideSession:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Gigi camera guide mode")
     parser.add_argument("--target", help="Start guiding to this place immediately (e.g. door, chair, kitchen)")
-    parser.add_argument("--sim", action="store_true", help="No robot hardware: print speech, simulate motors")
+    parser.add_argument("--sim", action="store_true", help="No robot hardware: print speech, simulate the hand")
     parser.add_argument("--camera", type=int, help="Camera index for --sim")
     parser.add_argument("--video", help="Video file for --sim")
     parser.add_argument("--text", action="store_true", help="Type replies on the keyboard (--sim)")
@@ -608,7 +625,7 @@ def main(argv: list[str] | None = None) -> int:
         io: GuideIO = SimIO(camera=args.camera, video=args.video, text_input=args.text, script=args.say)
     else:
         io = GigiRobotIO()
-    session = GuideSession(io, cfg, control=ControlQueue(), simulate_motors=True if args.sim else None)
+    session = GuideSession(io, cfg, control=ControlQueue())
     try:
         session.run(target=args.target, max_seconds=args.seconds)
     except KeyboardInterrupt:

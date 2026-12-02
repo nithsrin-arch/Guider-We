@@ -28,8 +28,9 @@ the responsibility of the consuming motion executor. Scheduling, interpolation,
 and physical motion safety likewise belong to that executor and motor layer.
 
 The registry intentionally uses ordinary mutable dictionaries and lists to
-preserve compatibility with existing framework consumers. ``wave_right`` and
-``wave_hello`` share the same sequence object. ``wave_left`` is constructed
+preserve compatibility with existing framework consumers. ``wave_left`` and
+``wave_hello`` share the same sequence object (the hello wave uses the left
+arm; the right arm is used for Guide Mode's tap). ``wave_left`` is constructed
 once at import time by renaming right-side joints to left-side joints and
 negating their targets. This sign reversal accounts for the opposite coordinate
 orientation used by the paired arm joints. It is an independent sequence, not
@@ -96,7 +97,7 @@ BASIC_GESTURES["home"] = [
 
 # --- Greeting gestures and mirrored arm motion ---
 
-BASIC_GESTURES["wave_hello"] = [
+BASIC_GESTURES["wave_right"] = [
     {"time": 0.4, "motors": {"right_shoulder": 0.8, "right_elbow": 0.0}},
     {"time": 0.65, "motors": {"right_elbow": -0.8}},
     {"time": 0.9, "motors": {"right_elbow": 0.8}},
@@ -104,9 +105,6 @@ BASIC_GESTURES["wave_hello"] = [
     {"time": 1.4, "motors": {"right_elbow": 0.8}},
     {"time": 1.8, "motors": {"right_shoulder": -0.8, "right_elbow": 0.0}},
 ]
-
-# Preserve object identity: changes through either name affect both gestures.
-BASIC_GESTURES["wave_right"] = BASIC_GESTURES["wave_hello"]
 
 # Mirror each keyframe without changing its timestamp:
 #     left_joint_target(t) = -right_joint_target(t)
@@ -117,6 +115,10 @@ for step in BASIC_GESTURES["wave_right"]:
     for k, v in step["motors"].items():
         mirrored_step["motors"][k.replace("right", "left")] = -v
     BASIC_GESTURES["wave_left"].append(mirrored_step)
+
+# The hello wave uses the LEFT arm, keeping the right arm free for Guide Mode's
+# tap feedback. Same object: changes through either name affect both.
+BASIC_GESTURES["wave_hello"] = BASIC_GESTURES["wave_left"]
 
 
 # --- Arm-opening and posture gestures ---

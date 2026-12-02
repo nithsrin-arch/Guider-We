@@ -109,15 +109,26 @@ export async function runRobotUpdate(deps: RobotUpdateDeps, restartAfter = true)
     );
     log(`Robot backup saved to /home/orangepi/gigi_backup_${stamp}.tgz`, 'info');
 
-    progress(93, 'Checking the new code loads on the robot…');
+    progress(93, 'Checking the robot service can start with the new code…');
+    // Import the daemon exactly as the robot service does (Setup/bt_listener.py
+    // imports gigi.core.daemon). If it cannot start with the robot's other
+    // files, roll back right away so the robot keeps answering over Bluetooth.
     const check = await runShell(
       `cd ${ROBOT_ROOT} && P=python3; [ -x venv/bin/python ] && P=venv/bin/python; [ -x .venv/bin/python ] && P=.venv/bin/python; ` +
-        `PYTHONPATH=src $P -c "import gigi.guide.session, gigi.guide.feedback; import ast; ast.parse(open('src/gigi/core/daemon.py').read()); print('GUIDE_OK')" ${UPDATE_MARKER}`,
-      120000
+        `PYTHONPATH=src timeout 150 $P -c "import gigi.core.daemon as d; d.scan_files(); import gigi.guide.session, gigi.guide.feedback; print('GUIDE' + '_LOADS_' + 'FINE')" 2>&1 | tail -n 15 ${UPDATE_MARKER}`,
+      180000
     );
-    if (!check.success || !check.output.includes('GUIDE_OK')) {
-      log(`Code check on robot reported: ${(check.error || check.output).slice(-400)}`, 'error');
-      throw new Error('Files were installed but the code check failed (see log). The previous daemon is still running.');
+    // The token is built at runtime so it never matches the echoed command text.
+    if (!check.output.includes('GUIDE_LOADS_FINE')) {
+      log(`Code check on robot reported: ${(check.error || check.output).slice(-600)}`, 'error');
+      await runShell(
+        `cd ${ROBOT_ROOT} && tar xzf /home/orangepi/gigi_backup_${stamp}.tgz && echo ROLLED_BACK ${UPDATE_MARKER}`,
+        60000
+      ).catch(() => undefined);
+      throw new Error(
+        'The robot service would not start with the new code, so the previous version was restored (nothing restarted). ' +
+          'Copy the error from the log to Claude.'
+      );
     }
 
     await runShell(`rm -rf ${STAGE} ${UPDATE_MARKER}`).catch(() => undefined);

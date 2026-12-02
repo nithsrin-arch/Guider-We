@@ -41,8 +41,6 @@ CHECKS: list[tuple[str, str]] = [
      "for f in /sys/class/power_supply/*/uevent; do echo \"== $f\"; cat \"$f\"; done 2>/dev/null | head -40"),
     ("USB devices (camera)",
      "lsusb 2>&1; ls -l /dev/video* 2>&1"),
-    ("GPIO lines used by the alert motor (gpiochip4 lines 10, 11, 16)",
-     "gpioinfo gpiochip4 2>&1 | grep -E 'line +(10|11|16):' || echo 'gpioinfo not available'"),
     ("Guide Mode installed? settings & last events",
      "cd /home/orangepi/Code/gigi && ls src/gigi/guide 2>&1 | head; grep -n 'type: str = ' src/gigi/guide/config.py 2>&1 | head -3; "
      "cat data/guide/config.json 2>/dev/null | head -60; "
@@ -53,7 +51,7 @@ CHECKS: list[tuple[str, str]] = [
 
 
 class Link:
-    def __init__(self, port: str | None, tcp: str | None) -> None:
+    def __init__(self, port: str | None, tcp: str | None, signals: bool = True) -> None:
         self.buf = b""
         if tcp:
             host, _, p = tcp.partition(":")
@@ -72,8 +70,31 @@ class Link:
                              "or pass --port. Available: " + ", ".join(glob.glob("/dev/cu.*")))
                 port = found[0]
             print(f"Opening {port} ... (close the website's Bluetooth connection first)")
-            self.ser = serial.Serial(port, 115200, timeout=0.5)
+            self.port = port
+            ser = serial.Serial()
+            ser.port, ser.baudrate, ser.timeout = port, 115200, 0.5
+            if not signals:
+                # Like the website on macOS: leave DTR/RTS low.
+                ser.dtr = False
+                ser.rts = False
+            ser.open()
+            self.ser = ser
             self.sock = None
+
+    def close(self) -> None:
+        try:
+            (self.ser or self.sock).close()
+        except Exception:
+            pass
+
+    def probe(self, seconds: float = 20.0) -> dict | None:
+        """Wait for any reply, sending 'status' every few seconds."""
+        end = time.time() + seconds
+        while time.time() < end:
+            self.send({"command": "status"})
+            for msg in self.messages(4):
+                return msg
+        return None
 
     def send(self, obj: dict) -> None:
         data = (json.dumps(obj) + "\n").encode()
@@ -121,8 +142,29 @@ def main() -> int:
     args = ap.parse_args()
 
     link = Link(args.port, args.tcp)
-    hello = next(iter(link.messages(6)), None)
-    print("Robot says:", (hello or {}).get("message", "(no greeting – continuing)"))
+    time.sleep(2.5)  # macOS opens the Bluetooth link lazily; give it time
+    print("Waiting for the robot to answer (up to ~20 s) ...")
+    hello = link.probe(20)
+    if hello is None and not args.tcp:
+        print("No answer. Retrying with macOS-style serial settings (DTR/RTS low) ...")
+        port = link.port
+        link.close()
+        time.sleep(2)
+        link = Link(port, None, signals=False)
+        time.sleep(2.5)
+        hello = link.probe(20)
+    if hello is None:
+        print(
+            "\nThe Bluetooth port opened, but the robot's program did not answer at all.\n"
+            "That means the program on the robot is not running (or is stuck), so it cannot\n"
+            "be diagnosed over Bluetooth right now. Try:\n"
+            "  1. Power the robot off/on and wait 2 minutes after boot, then run this again.\n"
+            "  2. If it still does not answer: connect a keyboard + monitor to the robot, open a\n"
+            "     terminal and run:  tail -n 60 ~/Code/gigi/Logs/bt_listener.log\n"
+            "     and  sudo systemctl status gigi-bluetooth.service  -- paste the output to Claude."
+        )
+        return 2
+    print("Robot says:", hello.get("message") or hello.get("status"))
 
     print("Switching on the robot's Bluetooth terminal ...")
     link.send({"command": "bt_ssh", "enabled": True})

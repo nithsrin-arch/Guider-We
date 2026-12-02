@@ -1807,7 +1807,7 @@ def _guide_is_running() -> bool:
 
 
 def _run_guide_feedback_test(what: str) -> None:
-    """Exercise the pat or alert motor in a short-lived subprocess."""
+    """Exercise the right-hand pat or tap in a short-lived subprocess."""
     base_dir = str(PROJECT_ROOT)
     src_dir = os.path.join(base_dir, "src")
     sub_env = dict(os.environ)
@@ -1842,13 +1842,13 @@ def handle_guide_command(command: str, msg: dict[str, Any] | None) -> None:
     * ``{"command": "guide_control", "action": "set_target", "target": "door"}``
       queues an action for the running session. Actions: ``set_target``,
       ``text`` (typed utterance), ``say``, ``pause``, ``resume``, ``describe``,
-      ``pat``, ``cue`` (``pattern``: emergency/alert/decision/confirm/arrived),
-      ``decision`` (``answer``: yes/no), ``help``, ``stop``. ``pat``/``cue``
+      ``pat``, ``tap``, ``warn`` (tap + "Stop! Stop! Stop!"),
+      ``decision`` (``answer``: yes/no), ``help``, ``stop``. ``pat``/``tap``
       also work when guide mode is not running (hardware test).
     """
     from gigi.guide.config import load_guide_config, save_guide_config
     from gigi.guide.events import append_control, read_status
-    from gigi.guide.feedback import PATTERNS
+    from gigi.guide.feedback import GESTURES
 
     msg = msg or {}
     if command == "guide_status":
@@ -1889,14 +1889,8 @@ def handle_guide_command(command: str, msg: dict[str, Any] | None) -> None:
             append_control(payload)
             send_to_active_client({"status": "guide_ack", "action": action})
             return
-        test = None
-        if action == "pat":
-            test = "pat"
-        elif action in ("cue", "alert"):
-            test = str(msg.get("pattern") or "alert")
-        elif action in PATTERNS:
-            test = action
-        if test is None or (test != "pat" and test not in PATTERNS):
+        test = action if action in GESTURES else None
+        if test is None:
             send_to_active_client({
                 "status": "error",
                 "message": "Guide mode is not running. Start it with 'run guide_mode' first.",
@@ -1905,14 +1899,13 @@ def handle_guide_command(command: str, msg: dict[str, Any] | None) -> None:
         if execution_manager is not None and execution_manager.get_status().get("running"):
             send_to_active_client({"status": "error", "message": "Another activity is running; stop it before testing motors."})
             return
-        if test == "pat":
-            from gigi.hardware.calibration import is_motor_calibrated
-            if not is_motor_calibrated():
-                send_to_active_client({
-                    "status": "error", "error": "uncalibrated", "requires_calibration": True,
-                    "message": "Pat uses the arm servos; please run motor calibration first.",
-                })
-                return
+        from gigi.hardware.calibration import is_motor_calibrated
+        if not is_motor_calibrated():
+            send_to_active_client({
+                "status": "error", "error": "uncalibrated", "requires_calibration": True,
+                "message": "The pat and tap use the right-arm servos; please run motor calibration first.",
+            })
+            return
         send_to_active_client({"status": "guide_ack", "action": action, "test": test})
         _run_guide_feedback_test(test)
 

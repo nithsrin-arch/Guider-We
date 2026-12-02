@@ -61,17 +61,18 @@ COCO_NAMES: list[str] = [
     "hair drier", "toothbrush",
 ]
 
-# Class list used by tools/train_guide_vision.py (and the open-vocabulary
-# YOLO-World export). Kept here so docs, the app and training stay in sync.
+# Classes of the trained indoor + outdoor guide model (Resources/
+# guide_vision.onnx, built from Open Images by tools/prepare_openimages_guide.py
+# + tools/train_guide_vision.py). Also used for the open-vocabulary export.
 GUIDE_CLASSES: list[str] = [
     # outdoor / traffic
     "person", "bicycle", "car", "motorcycle", "bus", "truck", "traffic light",
-    "stop sign", "crosswalk", "curb", "pole", "fire hydrant", "bench",
-    "trash can", "dog", "construction cone",
+    "stop sign", "traffic sign", "fire hydrant", "bench", "trash can", "dog",
+    "street light", "parking meter", "wheelchair",
     # indoor / building
-    "door", "stairs", "elevator", "exit sign", "chair", "couch", "table", "bed",
-    "toilet", "sink", "refrigerator", "tv", "laptop", "backpack", "bottle",
-    "cup", "book", "potted plant", "wet floor sign",
+    "door", "stairs", "chair", "couch", "table", "bed", "toilet", "sink",
+    "refrigerator", "tv", "laptop", "backpack", "bottle", "cup", "book",
+    "potted plant",
 ]
 
 
@@ -327,7 +328,9 @@ class GuideDetector:
                 import onnxruntime as ort  # type: ignore
 
                 self._ort = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-                self._ort_input = self._ort.get_inputs()[0].name
+                inp = self._ort.get_inputs()[0]
+                self._ort_input = inp.name
+                self._adopt_model_metadata(inp.shape, self._ort.get_modelmeta().custom_metadata_map)
                 self.backend = "onnxruntime"
                 return
             except ImportError:
@@ -338,6 +341,27 @@ class GuideDetector:
         except Exception as exc:  # keep the guide alive with markers only
             logger.error("Could not load guide model %s: %s", path, exc)
             self.backend = "none"
+
+    def _adopt_model_metadata(self, shape: Any, meta: dict[str, str]) -> None:
+        """Use the model's own input size, and its class names if no labels file."""
+        try:
+            h = shape[2] if len(shape) == 4 else None
+            if isinstance(h, int) and h > 0 and h != self.input_size:
+                logger.info("Model input is %dpx; using that instead of %dpx.", h, self.input_size)
+                self.input_size = h
+        except Exception:
+            pass
+        names = (meta or {}).get("names")
+        if names and self.labels == COCO_NAMES and self.model_path is not None \
+                and not self.model_path.with_suffix(".labels.json").exists():
+            try:
+                import ast
+
+                parsed = ast.literal_eval(names)
+                if isinstance(parsed, dict):
+                    self.labels = [str(parsed[k]) for k in sorted(parsed)]
+            except (ValueError, SyntaxError):
+                pass
 
     def _init_aruco(self, dict_name: str) -> None:
         if cv2 is None or not hasattr(cv2, "aruco"):
@@ -360,6 +384,7 @@ class GuideDetector:
             "model": str(self.model_path) if self.model_path else None,
             "backend": self.backend,
             "classes": len(self.labels),
+            "input_size": self.input_size,
             "aruco": self._aruco is not None,
             "has_stop_sign": "stop sign" in self.labels,
         }

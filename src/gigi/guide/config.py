@@ -9,7 +9,6 @@ Environment overrides (handy for testing):
 
 * ``GIGI_GUIDE_DIR``   - directory holding config/status/control files.
 * ``GIGI_GUIDE_MODEL`` - path to an ONNX/RKNN detector model.
-* ``GIGI_ALERT_MOTOR`` - ``l298n`` | ``servo`` | ``none`` (alert motor driver).
 """
 
 from __future__ import annotations
@@ -55,31 +54,6 @@ DEFAULT_MODEL_CANDIDATES = (
 
 
 @dataclass
-class AlertMotorConfig:
-    """Second ("feedback") motor used for emergency / alert / decision cues.
-
-    ``type`` selects the driver:
-
-    * ``l298n`` - a DC or vibration motor behind an L298N H-bridge, driven via
-      libgpiod's ``gpioset`` (same wiring as ``gigi-verify dc_motor``).
-    * ``servo`` - a spare PCA9685 servo channel that buzzes back and forth.
-    * ``none``  - log-only (simulation / no motor fitted).
-    """
-
-    # Off by default (safety): driving a motor that shares the Orange Pi's
-    # supply can brown out and power off the board. Enable "l298n" or
-    # "servo" only after wiring the motor to its own supply.
-    type: str = "none"
-    chip: str = "/dev/gpiochip4"
-    in1: int = 10
-    in2: int = 11
-    ena: int = 16
-    servo_channel: int = 15
-    servo_low: int = 260
-    servo_high: int = 360
-
-
-@dataclass
 class GuideConfig:
     """All tunables for a guide session. Unknown JSON keys are ignored."""
 
@@ -113,10 +87,9 @@ class GuideConfig:
     lost_frames: int = 15                # frames without target before "I lost it"
     speak_interval: float = 3.0          # seconds between repeated directions
 
-    # --- Feedback motors ---------------------------------------------------
-    pat_motor: str = "right_elbow"       # calibrated servo joint used for the pat
+    # --- Hand feedback (right arm only; the left arm does the hello wave) ---
+    pat_motor: str = "right_elbow"       # calibrated joint used for the pat (arrival) and tap (alerts)
     pat_count: int = 3
-    alert_motor: AlertMotorConfig = field(default_factory=AlertMotorConfig)
 
     # --- Safety / decisions ----------------------------------------------
     hazards_enabled: bool = True
@@ -151,25 +124,13 @@ class GuideConfig:
         data = dict(data or {})
         known = {f.name for f in fields(cls)}
         kwargs = {k: v for k, v in data.items() if k in known}
-        motor = kwargs.get("alert_motor")
-        if isinstance(motor, dict):
-            mknown = {f.name for f in fields(AlertMotorConfig)}
-            kwargs["alert_motor"] = AlertMotorConfig(**{k: v for k, v in motor.items() if k in mknown})
-        elif motor is not None and not isinstance(motor, AlertMotorConfig):
-            kwargs.pop("alert_motor")
-        cfg = cls(**kwargs)
-        env_motor = os.environ.get("GIGI_ALERT_MOTOR")
-        if env_motor:
-            cfg.alert_motor.type = env_motor
-        return cfg
+        return cls(**kwargs)
 
     def merged(self, updates: dict[str, Any]) -> "GuideConfig":
-        """Return a copy with ``updates`` applied (nested ``alert_motor`` merged)."""
+        """Return a copy with ``updates`` applied (``places`` is merged)."""
         base = self.to_dict()
         for key, value in (updates or {}).items():
-            if key == "alert_motor" and isinstance(value, dict):
-                base["alert_motor"].update(value)
-            elif key == "places" and isinstance(value, dict):
+            if key == "places" and isinstance(value, dict):
                 base["places"].update(value)
             else:
                 base[key] = value

@@ -9,6 +9,7 @@ them as ``info`` / ``alert`` / ``emergency``.
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
@@ -39,6 +40,9 @@ SYNONYMS: dict[str, list[str]] = {
     "traffic light": ["traffic light"], "stop sign": ["stop sign"], "bus": ["bus"],
     "bus stop": ["bus", "bench"], "car": ["car"], "bike": ["bicycle"], "bicycle": ["bicycle"],
     "trash": ["trash can"], "bin": ["trash can"], "trash can": ["trash can"],
+    "street light": ["street light"], "lamp post": ["street light"], "pole": ["street light", "pole"],
+    "wheelchair": ["wheelchair"], "traffic sign": ["traffic sign"], "sign": ["traffic sign", "stop sign", "exit sign"],
+    "parking meter": ["parking meter"], "motorcycle": ["motorcycle"], "truck": ["truck"], "dog": ["dog"],
 }
 
 
@@ -68,7 +72,7 @@ def resolve_target(name: str, places: dict[str, Any] | None = None,
     """
     if not name:
         return None
-    key = " ".join(name.lower().replace("the ", " ").split())
+    key = " ".join(re.sub(r"\b(?:the|a|an|my|our)\b", " ", name.lower()).split())
     places = places or {}
     for place, spec in places.items():
         if key == place.lower():
@@ -172,6 +176,9 @@ class Navigator:
             self._missing += 1
             self._close_count = 0
             phase = "lost" if self._ever_seen and self._missing >= self.lost_frames else "searching"
+            if phase == "lost":
+                # Forget the old position so the next sighting starts fresh.
+                self._offset = self._area = None
             msg = (f"I lost the {self.target.name}. Please turn slowly so I can look around."
                    if phase == "lost" else f"Looking for the {self.target.name}. Turn slowly, please.")
             key = (phase, "", "")
@@ -222,6 +229,9 @@ class Navigator:
 
 SEVERITY_RANK = {"info": 1, "alert": 2, "emergency": 3}
 
+# Spoken first, through the speaker, for every emergency.
+STOP_WARNING = "Stop! Stop! Stop!"
+
 
 @dataclass
 class HazardRule:
@@ -231,7 +241,7 @@ class HazardRule:
     message: str
     decision: str | None = None        # question asked in the decision phase
     in_path_only: bool = False         # only when |offset| < 0.5
-    buzz: bool = True                  # also fire the alert motor (False = voice only)
+    tap: bool = True                   # also tap the person with the right hand (False = voice only)
 
 
 HAZARD_RULES: list[HazardRule] = [
@@ -247,11 +257,12 @@ HAZARD_RULES: list[HazardRule] = [
     HazardRule(("stairs",), 0.05, 0.18, "Stairs ahead. Slow down.",
                decision="There are stairs ahead. Do you want to use the stairs, or find another way?"),
     HazardRule(("curb",), 0.05, 0.2, "Curb ahead. Step carefully.", in_path_only=True),
-    HazardRule(("construction cone", "wet floor sign", "pole", "fire hydrant", "trash can"), 0.06, 0.25,
+    HazardRule(("construction cone", "wet floor sign", "pole", "street light", "parking meter",
+                "fire hydrant", "trash can"), 0.06, 0.25,
                "Obstacle ahead: {label}. Step around it.", in_path_only=True),
     HazardRule(("dog",), 0.04, None, "There is a dog {side}."),
     # Voice only: someone standing close to the camera must not run a motor.
-    HazardRule(("person",), 0.22, None, "Someone is right in front of you.", in_path_only=True, buzz=False),
+    HazardRule(("person",), 0.22, None, "Someone is right in front of you.", in_path_only=True, tap=False),
 ]
 
 
@@ -263,7 +274,7 @@ class HazardEvent:
     decision: str | None = None
     side: str = "ahead"
     area: float = 0.0
-    buzz: bool = True
+    tap: bool = True
     timestamp: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
@@ -307,8 +318,8 @@ class HazardAssessor:
             side = self._side(det.center_offset)
             msg = rule.message.format(side=side, label=det.label)
             if severity == "emergency":
-                msg = f"Stop! {msg}"
-            return HazardEvent(det.label, severity, msg, rule.decision, side, det.area_ratio, buzz=rule.buzz)
+                msg = f"{STOP_WARNING} {msg}"
+            return HazardEvent(det.label, severity, msg, rule.decision, side, det.area_ratio, tap=rule.tap)
         return None
 
     def snooze(self, label: str, seconds: float, now: float | None = None) -> None:
@@ -325,21 +336,18 @@ class HazardAssessor:
         ``cooldown`` seconds unless its severity escalated.
         """
         now = time.time() if now is None else now
-        best: HazardEvent | None = None
-        for det in detections:
-            ev = self.rate(det, ignore_labels)
-            if ev is None:
-                continue
-            if best is None or (SEVERITY_RANK[ev.severity], ev.area) > (SEVERITY_RANK[best.severity], best.area):
-                best = ev
-        if best is None:
-            return None
-        last = self._last.get(best.label)
-        if last is not None:
-            last_t, last_sev = last
-            escalated = SEVERITY_RANK[best.severity] > SEVERITY_RANK[last_sev]
-            if now - last_t < self.cooldown and not escalated:
-                return None
-        self._last[best.label] = (now, best.severity)
-        best.timestamp = now
-        return best
+        events = [ev for ev in (self.rate(d, ignore_labels) for d in detections) if ev is not None]
+        # Most severe / closest first; a hazard still in its cooldown must not
+        # hide a different, new one in the same frame.
+        events.sort(key=lambda ev: (SEVERITY_RANK[ev.severity], ev.area), reverse=True)
+        for ev in events:
+            last = self._last.get(ev.label)
+            if last is not None:
+                last_t, last_sev = last
+                escalated = SEVERITY_RANK[ev.severity] > SEVERITY_RANK[last_sev]
+                if now - last_t < self.cooldown and not escalated:
+                    continue
+            self._last[ev.label] = (now, ev.severity)
+            ev.timestamp = now
+            return ev
+        return None

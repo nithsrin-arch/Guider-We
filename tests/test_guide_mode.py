@@ -20,7 +20,7 @@ from gigi.guide.config import GuideConfig, load_guide_config, save_guide_config 
 from gigi.guide.detector import COCO_NAMES, Detection, GuideDetector, decode_yolo_output, letterbox  # noqa: E402
 from gigi.guide.dialogue import describe_scene, parse_decision, parse_intent  # noqa: E402
 from gigi.guide.events import ControlQueue, EventReporter, append_control, parse_event_line  # noqa: E402
-from gigi.guide.feedback import AlertMotor, PatController, pat_sequence  # noqa: E402
+from gigi.guide.feedback import HandFeedback, pat_sequence  # noqa: E402
 from gigi.guide.navigator import HazardAssessor, Navigator, TargetSpec, resolve_target  # noqa: E402
 from gigi.guide.session import GuideIO, GuideSession  # noqa: E402
 
@@ -67,13 +67,18 @@ class FakeIO(GuideIO):
         return np.zeros((H, W, 3), dtype=np.uint8)
 
 
+def hand_kinds(session):
+    """Hand gestures performed so far: 'pat' / 'tap'."""
+    return [kind for kind, _ in session.feedback.hand.history]
+
+
 def make_session(frames, replies=(), **cfg_overrides):
     cfg = GuideConfig.from_dict({"arrival_frames": 2, "speak_interval": 0.0, "listen_timeout": 0.01,
                                  "decision_timeout": 0.2, **cfg_overrides})
     sio = FakeIO(replies)
     reporter = EventReporter(stream=io.StringIO(), status_file=Path(_TMP) / "status_test.json")
     session = GuideSession(sio, cfg, detector=FakeDetector(frames), reporter=reporter,
-                           control=ControlQueue(Path(_TMP) / "control_test.jsonl"), simulate_motors=True)
+                           control=ControlQueue(Path(_TMP) / "control_test.jsonl"))
     return session, sio
 
 
@@ -166,24 +171,83 @@ class TestHazards(unittest.TestCase):
         self.assertIsNone(a.assess([det("car", 0.9, 0.5, 0.25, 0.25)], now=1))
         hz = a.assess([det("car", 0.5, 0.5, 0.5, 0.5)], now=2)  # escalated
         self.assertEqual(hz.severity, "emergency")
-        self.assertTrue(hz.message.startswith("Stop!"))
+        self.assertTrue(hz.message.startswith("Stop! Stop! Stop!"))
 
-    def test_close_person_is_voice_only_and_motor_off_by_default(self):
+    def test_close_person_is_voice_only(self):
         hz = HazardAssessor().assess([det("person", 0.5, 0.5, 0.6, 0.8)], now=0)
         self.assertIsNotNone(hz)
-        self.assertFalse(hz.buzz)
-        self.assertEqual(GuideConfig().alert_motor.type, "none")
-        session, _ = make_session([[det("person", 0.5, 0.5, 0.6, 0.8)]])
+        self.assertFalse(hz.tap)
+        self.assertFalse(hasattr(GuideConfig(), "alert_motor"))
+        session, sio = make_session([[det("person", 0.5, 0.5, 0.6, 0.8)]])
         session.start(target="door")
         session.step_perception_once()
         session.tick()
-        self.assertNotIn("alert", session.feedback.alert.history)
+        self.assertEqual(hand_kinds(session), [])
+        self.assertTrue(any("right in front of you" in s for s in sio.spoken))
         session.shutdown()
 
     def test_small_or_ignored_objects(self):
         a = HazardAssessor()
         self.assertIsNone(a.assess([det("car", 0.5, 0.5, 0.05, 0.05)], now=0))
         self.assertIsNone(a.assess([det("stairs", 0.5, 0.5, 0.5, 0.5)], now=0, ignore_labels={"stairs"}))
+
+
+class TestReviewFixes(unittest.TestCase):
+    def test_persistent_hazard_does_not_hide_a_new_one(self):
+        a = HazardAssessor(cooldown=10)
+        car = det("car", 0.9, 0.5, 0.3, 0.3)
+        self.assertEqual(a.assess([car], now=0).label, "car")
+        hz = a.assess([car, det("stop sign", 0.3, 0.3, 0.1, 0.1)], now=1)
+        self.assertIsNotNone(hz)
+        self.assertEqual(hz.label, "stop sign")
+
+    def test_smoothing_resets_after_target_lost(self):
+        nav = Navigator(TargetSpec("door", {"door"}), lost_frames=2, smoothing=0.5)
+        nav.update([det("door", 0.95, 0.5, 0.1, 0.2)])
+        nav.update([])
+        nav.update([])  # lost
+        u = nav.update([det("door", 0.05, 0.5, 0.1, 0.2)])
+        self.assertEqual(u.direction, "left")  # not blended with the old right-hand position
+
+    def test_help_request_is_not_an_emergency(self):
+        self.assertEqual(parse_intent("can you help me find the door").name, "navigate")
+        self.assertEqual(parse_intent("help me I fell").name, "help")
+
+    def test_not_right_now_is_no(self):
+        self.assertEqual(parse_decision("not right now"), "no")
+        self.assertEqual(parse_decision("not yet"), "no")
+
+    def test_bare_destination_navigates(self):
+        self.assertEqual((parse_intent("exit").name, parse_intent("exit").target), ("navigate", "exit"))
+        self.assertEqual(parse_intent("the door").target, "door")
+        self.assertEqual(parse_intent("exit guide").name, "quit")
+
+    def test_article_stripping_keeps_words(self):
+        self.assertEqual(resolve_target("the bathroom", {}, COCO_NAMES).labels, {"toilet", "sink"})
+
+    def test_stale_hazard_is_not_spoken(self):
+        session, sio = make_session([[]])
+        session.start(target="door")
+        from gigi.guide.navigator import HazardEvent
+        old = HazardEvent("car", "alert", "Vehicle ahead.", timestamp=0.0)
+        session._hazard_q.put(old)
+        session.tick()
+        self.assertFalse(any("Vehicle" in s for s in sio.spoken))
+        session.shutdown()
+
+    def test_guide_vision_does_not_start_face_analysis(self):
+        from gigi.guide.session import GigiRobotIO
+
+        class Vision:
+            latest_frame = np.zeros((2, 2, 3))
+            flags = None
+
+            def set_processing_flags(self, f):
+                Vision.flags = f
+
+        robot = type("R", (), {"vision": Vision(), "movement": None})()
+        GigiRobotIO(robot)
+        self.assertEqual(Vision.flags, {"face_detection": 0, "face_recognition": 0, "emotion": 0, "gesture": 0})
 
 
 class TestDialogue(unittest.TestCase):
@@ -216,24 +280,36 @@ class TestDialogue(unittest.TestCase):
 
 
 class TestFeedback(unittest.TestCase):
-    def test_alert_motor_priority(self):
-        m = AlertMotor(simulate=True)
-        self.assertTrue(m.play("alert"))
-        self.assertTrue(m.play("emergency"))         # pre-empts
-        self.assertFalse(m.play("arrived"))          # dropped while emergency plays
-        m.stop()
-        self.assertEqual(m.history, ["alert", "emergency"])
-        with self.assertRaises(ValueError):
-            m.play("disco")
+    def test_no_feedback_motor_left(self):
+        import gigi.guide.feedback as fb
 
-    def test_pat_sequence_and_sim(self):
-        seq = pat_sequence("right_elbow", 3, "right_shoulder")
-        taps = [f for f in seq if f["motors"].get("right_elbow") == 0.35]
-        self.assertEqual(len(taps), 3)
-        self.assertEqual(seq[-1]["motors"], {"right_elbow": 0.0, "right_shoulder": 0.0})
-        p = PatController(None)
-        p.pat()
-        self.assertEqual(len(p.history), 1)
+        for name in ("AlertMotor", "PATTERNS", "_L298NDriver", "_ServoBuzzDriver"):
+            self.assertFalse(hasattr(fb, name), name)
+
+    def test_pat_and_tap_sequences_use_right_arm(self):
+        pat = pat_sequence("right_elbow", 3, "right_shoulder", "pat")
+        tap = pat_sequence("right_elbow", 3, "right_shoulder", "tap")
+        self.assertEqual(len([f for f in pat if f["motors"].get("right_elbow") == 0.35]), 3)
+        self.assertEqual(len([f for f in tap if f["motors"].get("right_elbow") == 0.5]), 3)
+        self.assertLess(tap[-1]["time"], pat[-1]["time"])   # taps are quicker
+        for seq in (pat, tap):
+            self.assertEqual(seq[-1]["motors"], {"right_elbow": 0.0, "right_shoulder": 0.0})
+            joints = {j for f in seq for j in f["motors"]}
+            self.assertEqual(joints, {"right_elbow", "right_shoulder"})
+        h = HandFeedback(None)
+        h.pat()
+        h.tap()
+        self.assertEqual([k for k, _ in h.history], ["pat", "tap"])
+        with self.assertRaises(ValueError):
+            h.gesture("buzz")
+
+    def test_hello_wave_is_left_arm(self):
+        import runpy
+
+        g = runpy.run_path(str(PROJECT_ROOT / "src/gigi/expression/gesture_definitions.py"))["BASIC_GESTURES"]
+        joints = {j for f in g["wave_hello"] for j in f["motors"]}
+        self.assertEqual(joints, {"left_shoulder", "left_elbow"})
+        self.assertEqual({j for f in g["wave_right"] for j in f["motors"]}, {"right_shoulder", "right_elbow"})
 
     def test_pat_uses_movement_when_calibrated(self):
         class Mv:
@@ -244,7 +320,7 @@ class TestFeedback(unittest.TestCase):
                 self.seqs.append(seq)
 
         mv = Mv()
-        PatController(mv).pat(wait=True)
+        HandFeedback(mv).pat(wait=True)
         self.assertEqual(len(mv.seqs), 1)
 
 
@@ -263,8 +339,7 @@ class TestSessionFlow(unittest.TestCase):
         self.assertEqual(session.state, "guiding")
         self.run_ticks(session, 6)
         self.assertEqual(session.state, "conversation")
-        self.assertEqual(len(session.feedback.pat_ctrl.history), 1)
-        self.assertIn("arrived", session.feedback.alert.history)
+        self.assertEqual(hand_kinds(session), ["pat"])
         self.assertTrue(any("We made it" in s for s in sio.spoken))
         self.assertTrue(any(s.startswith("Turn") for s in sio.spoken))
         session.shutdown()
@@ -274,18 +349,18 @@ class TestSessionFlow(unittest.TestCase):
         session, sio = make_session(frames, replies=["yes"])
         session.start(target="door")
         self.run_ticks(session, 1)
-        self.assertEqual(session.feedback.alert.history[:2], ["alert", "decision"])
-        self.assertIn("confirm", session.feedback.alert.history)
+        self.assertEqual(hand_kinds(session), ["tap"])  # stop sign = alert -> right-hand tap
         self.assertEqual(session.state, "guiding")
         self.assertTrue(any("stop sign" in s.lower() for s in sio.spoken))
         session.shutdown()
 
     def test_decision_no_pauses_and_emergency_from_vehicle(self):
         frames = [[det("car", 0.5, 0.5, 0.6, 0.6), det("traffic light", 0.2, 0.2, 0.08, 0.1)]]
-        session, _ = make_session(frames, replies=["no"])
+        session, sio = make_session(frames, replies=["no"])
         session.start(target="door")
         self.run_ticks(session, 1)
-        self.assertEqual(session.feedback.alert.history[0], "emergency")
+        self.assertEqual(hand_kinds(session)[0], "tap")
+        self.assertTrue(any(s.startswith("Stop! Stop! Stop!") for s in sio.spoken))
         session.shutdown()
 
         frames = [[det("traffic light", 0.2, 0.2, 0.08, 0.1)]]
@@ -295,11 +370,11 @@ class TestSessionFlow(unittest.TestCase):
         self.assertEqual(session.state, "paused")
         session.shutdown()
 
-    def test_help_intent_fires_emergency_motor(self):
+    def test_help_intent_taps(self):
         session, sio = make_session([[]], replies=["help"])
         session.start()
         session.tick()
-        self.assertIn("emergency", session.feedback.alert.history)
+        self.assertIn("tap", hand_kinds(session))
         self.assertTrue(any("help" in s.lower() for s in sio.spoken))
         session.shutdown()
 
@@ -308,12 +383,12 @@ class TestSessionFlow(unittest.TestCase):
         session.start()
         append_control({"action": "set_target", "target": "kitchen"}, session.control.path)
         append_control({"action": "pat"}, session.control.path)
-        append_control({"action": "cue", "pattern": "alert"}, session.control.path)
+        append_control({"action": "warn"}, session.control.path)
         session.tick()
         self.assertEqual(session.state, "guiding")
         self.assertEqual(session.target_name, "kitchen")
-        self.assertEqual(len(session.feedback.pat_ctrl.history), 1)
-        self.assertIn("alert", session.feedback.alert.history)
+        self.assertEqual(hand_kinds(session), ["pat", "tap"])
+        self.assertIn("Stop! Stop! Stop!", sio.spoken)
         append_control({"action": "stop"}, session.control.path)
         session.tick()
         self.assertTrue(session._stop.is_set())
@@ -333,18 +408,19 @@ class TestSessionFlow(unittest.TestCase):
 
 class TestConfigAndDaemon(unittest.TestCase):
     def test_config_roundtrip_and_merge(self):
-        cfg = GuideConfig().merged({"target": "door", "alert_motor": {"type": "none"}, "bogus": 1})
+        cfg = GuideConfig().merged({"target": "door", "pat_motor": "right_elbow", "bogus": 1})
         save_guide_config(cfg)
         loaded = load_guide_config()
         self.assertEqual(loaded.target, "door")
-        self.assertEqual(loaded.alert_motor.type, "none")
-        self.assertEqual(loaded.alert_motor.in1, 10)
+        self.assertEqual(loaded.pat_motor, "right_elbow")
+        # Settings saved by the old version (with alert_motor) still load.
+        self.assertEqual(GuideConfig.from_dict({"alert_motor": {"type": "l298n"}, "target": "x"}).target, "x")
 
     def test_cold_start_resets_every_parameter(self):
         from gigi.guide.config import cold_start_config, cold_start_enabled
 
         save_guide_config(GuideConfig().merged({"target": "door", "arrival_area": 0.4,
-                                                "alert_motor": {"type": "none"}}))
+                                                }))
         self.assertTrue(cold_start_enabled())
         cfg = cold_start_config()
         self.assertEqual(cfg.to_dict(), GuideConfig().to_dict())

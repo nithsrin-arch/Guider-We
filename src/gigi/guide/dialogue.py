@@ -62,10 +62,11 @@ _NAV_PATTERNS = [
 _WORDS = {
     "help": ["help", "emergency", "i fell", "i'm hurt", "i am hurt", "call someone", "sos", "danger"],
     "stop": ["stop", "halt", "pause", "hold on", "freeze", "wait a moment"],
-    "quit": ["goodbye", "good bye", "bye", "end guide", "stop guiding", "we're done", "we are done",
-             "exit", "that's all", "finish"],
+    "quit": ["goodbye", "good bye", "bye", "end guide", "exit guide", "stop guiding", "we're done",
+             "we are done", "that's all", "finish"],
     "describe": ["what do you see", "what can you see", "what's around", "what is around",
-                 "describe", "where am i", "look around", "what's in front", "what is in front"],
+                 "describe", "where am i", "where are we", "look around", "what's in front",
+                 "what is in front"],
     "resume": ["continue", "keep going", "let's go", "lets go", "resume", "go on", "carry on"],
     "repeat": ["repeat", "say that again", "say again", "what did you say", "pardon"],
     "thanks": ["thank you", "thanks", "thank u"],
@@ -73,8 +74,9 @@ _WORDS = {
 }
 
 _YES = ["yes", "yeah", "yep", "sure", "ok", "okay", "continue", "cross", "go ahead", "let's go",
-        "go", "proceed", "use the stairs", "correct", "right"]
-_NO = ["no", "nope", "wait", "don't", "do not", "not now", "stay", "another way", "stop", "hold"]
+        "go", "proceed", "use the stairs", "correct"]
+_NO = ["no", "nope", "not", "wait", "don't", "do not", "not now", "not yet", "stay", "another way",
+       "stop", "hold"]
 
 
 def _clean(text: str) -> str:
@@ -108,15 +110,25 @@ def parse_intent(text: str) -> Intent:
     if not t:
         return Intent("none", text=text)
     t = re.sub(r"^(?:hey |hi |ok |okay )?(?:gigi|guider we|guider)[, ]*", "", t).strip() or t
-    if _has(t, _WORDS["help"]):
-        return Intent("help", text=text)
+    if _has(t, _WORDS["describe"]):
+        return Intent("describe", text=text)
+    # Navigation before "help": "can you help me find the door" is a request,
+    # not an emergency.
     for pattern in _NAV_PATTERNS:
         m = re.search(pattern, t)
         if m:
-            target = re.sub(r"\b(please|now|for me|gigi|guider we)\b", "", m.group("t")).strip()
+            target = re.sub(r"\b(please|now|for me|gigi|guider we|guider)\b", "", m.group("t")).strip()
             if target:
                 return Intent("navigate", target=" ".join(target.split()), text=text)
-    for name in ("quit", "stop", "describe", "resume", "repeat", "thanks", "greet"):
+    # A bare destination ("door", "the exit") means "take me there".
+    from gigi.guide.navigator import SYNONYMS
+
+    bare = re.sub(r"^(?:the|a|an|my)\s+", "", t)
+    if bare in SYNONYMS:
+        return Intent("navigate", target=bare, text=text)
+    if _has(t, _WORDS["help"]):
+        return Intent("help", text=text)
+    for name in ("quit", "stop", "resume", "repeat", "thanks", "greet"):
         if _has(t, _WORDS[name]):
             return Intent(name, text=text)
     return Intent("chat", text=text)
