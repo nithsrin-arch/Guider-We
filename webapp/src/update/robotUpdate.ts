@@ -1,0 +1,143 @@
+/**
+ * Install the Guide Mode update on the robot over the existing Bluetooth link.
+ *
+ * Works with robots that still run the OLD code: it only uses the robot's
+ * existing "Bluetooth Linux terminal" (bt_shell). Each file is gzipped and
+ * base64-encoded in the browser, sent in small chunks, checked with SHA-256 on
+ * the robot, and only then copied into ~/Code/gigi (after a backup). Nothing
+ * in the robot's Bluetooth setup (Setup/, bluetoothd, pairing) is touched.
+ */
+import { ROBOT_UPDATE_FILES } from './robotFiles';
+
+export const UPDATE_MARKER = '#GUIDER_UPDATE';
+const ROBOT_ROOT = '/home/orangepi/Code/gigi';
+const STAGE = '/tmp/guider_update';
+const CHUNK = 6000;
+
+export interface ShellResult {
+  success: boolean;
+  returncode: number;
+  output: string;
+  error?: string;
+}
+
+export interface RobotUpdateDeps {
+  /** Run one robot shell command and resolve with its result. */
+  runShell: (cmd: string, timeoutMs?: number) => Promise<ShellResult>;
+  /** Make sure the robot's Bluetooth terminal (SSH over Bluetooth) is enabled. */
+  ensureShell: () => Promise<boolean>;
+  progress: (pct: number, text: string) => void;
+  log: (text: string, type?: 'info' | 'success' | 'error') => void;
+}
+
+const toBase64 = (bytes: Uint8Array): string => {
+  let bin = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + step)));
+  }
+  return btoa(bin);
+};
+
+const gzip = async (text: string): Promise<Uint8Array> => {
+  const stream = new Blob([text]).stream().pipeThrough(new (globalThis as any).CompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream as any).arrayBuffer());
+};
+
+const sha256Hex = async (text: string): Promise<string> => {
+  const digest = await (globalThis as any).crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+};
+
+const sh = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+export async function runRobotUpdate(deps: RobotUpdateDeps, restartAfter = true): Promise<boolean> {
+  const { runShell, ensureShell, progress, log } = deps;
+  const must = async (cmd: string, what: string, timeoutMs?: number) => {
+    const res = await runShell(`${cmd} ${UPDATE_MARKER}`, timeoutMs);
+    if (!res.success) {
+      throw new Error(`${what} failed: ${(res.error || res.output || `exit ${res.returncode}`).slice(-400)}`);
+    }
+    return res;
+  };
+
+  try {
+    if (typeof (globalThis as any).CompressionStream === 'undefined') {
+      throw new Error('This browser cannot compress files. Use Chrome or Edge.');
+    }
+    progress(2, 'Opening the robot terminal over Bluetooth…');
+    if (!(await ensureShell())) {
+      throw new Error('Could not enable "SSH over Bluetooth" on the robot. Enable it in Chat & Manual Control and try again.');
+    }
+
+    progress(5, 'Preparing files…');
+    const prepared: { path: string; b64: string; sha: string; idx: number }[] = [];
+    for (let i = 0; i < ROBOT_UPDATE_FILES.length; i++) {
+      const f = ROBOT_UPDATE_FILES[i];
+      prepared.push({ path: f.path, b64: toBase64(await gzip(f.content)), sha: await sha256Hex(f.content), idx: i });
+    }
+    const totalChunks = prepared.reduce((n, f) => n + Math.ceil(f.b64.length / CHUNK), 0);
+
+    await must(`test -d ${ROBOT_ROOT}/src/gigi && rm -rf ${STAGE} && mkdir -p ${STAGE} && echo READY`,
+      `Checking ${ROBOT_ROOT}`);
+
+    let sent = 0;
+    for (const f of prepared) {
+      for (let off = 0; off < f.b64.length; off += CHUNK) {
+        const part = f.b64.slice(off, off + CHUNK);
+        await must(`printf '%s' '${part}' >> ${STAGE}/${f.idx}.b64`, `Sending ${f.path}`);
+        sent += 1;
+        progress(8 + Math.round((sent / totalChunks) * 72), `Sending ${f.path} (${sent}/${totalChunks})`);
+      }
+    }
+
+    progress(82, 'Verifying files on the robot…');
+    const verify = prepared
+      .map((f) => `base64 -d ${STAGE}/${f.idx}.b64 | gunzip > ${STAGE}/${f.idx}.out && echo "${f.sha}  ${STAGE}/${f.idx}.out" | sha256sum -c --quiet - || { echo "BAD ${f.path}"; exit 1; }`)
+      .join('; ');
+    await must(`set -o pipefail; ${verify}; echo VERIFIED`, 'Verification');
+
+    progress(88, 'Backing up and installing…');
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
+    const existing = prepared.map((f) => sh(f.path)).join(' ');
+    const install = prepared
+      .map((f) => `mkdir -p "$(dirname ${sh(f.path)})" && cp ${STAGE}/${f.idx}.out ${sh(f.path)}`)
+      .join(' && ');
+    await must(
+      `cd ${ROBOT_ROOT} && (tar czf /home/orangepi/gigi_backup_${stamp}.tgz --ignore-failed-read ${existing} 2>/dev/null || true) && ${install} && echo INSTALLED`,
+      'Install'
+    );
+    log(`Robot backup saved to /home/orangepi/gigi_backup_${stamp}.tgz`, 'info');
+
+    progress(93, 'Checking the new code loads on the robot…');
+    const check = await runShell(
+      `cd ${ROBOT_ROOT} && P=python3; [ -x venv/bin/python ] && P=venv/bin/python; [ -x .venv/bin/python ] && P=.venv/bin/python; ` +
+        `PYTHONPATH=src $P -c "import gigi.guide.session, gigi.guide.feedback; import ast; ast.parse(open('src/gigi/core/daemon.py').read()); print('GUIDE_OK')" ${UPDATE_MARKER}`,
+      120000
+    );
+    if (!check.success || !check.output.includes('GUIDE_OK')) {
+      log(`Code check on robot reported: ${(check.error || check.output).slice(-400)}`, 'error');
+      throw new Error('Files were installed but the code check failed (see log). The previous daemon is still running.');
+    }
+
+    await runShell(`rm -rf ${STAGE} ${UPDATE_MARKER}`).catch(() => undefined);
+    progress(97, 'Update installed.');
+
+    if (restartAfter) {
+      progress(99, 'Restarting the robot service – Bluetooth will disconnect, reconnect in ~30 s.');
+      await runShell(`sudo systemd-run --on-active=3 systemctl restart gigi-bluetooth.service ${UPDATE_MARKER}`, 20000).catch(
+        () => undefined
+      );
+    }
+    progress(100, restartAfter
+      ? 'Done! Reconnect in about 30 seconds to use Guide Mode.'
+      : 'Done! Restart the robot (or its service) to use Guide Mode.');
+    return true;
+  } catch (e: any) {
+    log(`Robot update failed: ${e?.message || e}`, 'error');
+    progress(-1, `Update failed: ${e?.message || e}`);
+    return false;
+  }
+}
+
+export const ROBOT_UPDATE_FILE_COUNT = ROBOT_UPDATE_FILES.length;

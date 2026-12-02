@@ -31,5 +31,7 @@ export default defineConfig({
   },
   server: {
     port: 3000,
+    // The Guide Mode updater bundles robot files from the repository root.
+    fs: { allow: ['..'] },
   },
 });

@@ -703,6 +703,10 @@ function AppContent({
   const [guideEvents, setGuideEvents] = useState<any[]>([]);
   // Destination chosen before guide mode was running; sent once it has (cold) started.
   const pendingGuideTargetRef = useRef<string | null>(null);
+  // Robot code update over Bluetooth (uses the robot's existing bt_shell).
+  const [robotUpdate, setRobotUpdate] = useState<{ running: boolean; pct: number; text: string } | null>(null);
+  const [guideNeedsUpdate, setGuideNeedsUpdate] = useState(false);
+  const shellWaiterRef = useRef<{ cmd: string; resolve: (r: any) => void; timer: any } | null>(null);
   const [isLoadingScripts, setIsLoadingScripts] = useState(false);
   const [isRobotCalibrated, setIsRobotCalibrated] = useState<boolean | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<'all' | 'core' | 'plan' | 'custom'>('all');
@@ -1050,7 +1054,29 @@ function AppContent({
   };
 
   const processServerMessage = (msg: any) => {
+    // Traffic of the over-Bluetooth robot update stays out of the terminal UI.
+    if (
+      (msg.status === 'bt_shell_started' || msg.status === 'bt_shell_output' || msg.status === 'bt_shell_result') &&
+      String(msg.command || '').includes('#GUIDER_UPDATE')
+    ) {
+      const waiter = shellWaiterRef.current;
+      if (msg.status === 'bt_shell_result' && waiter && waiter.cmd === String(msg.command || '').trim()) {
+        clearTimeout(waiter.timer);
+        shellWaiterRef.current = null;
+        waiter.resolve({
+          success: !!msg.success,
+          returncode: typeof msg.returncode === 'number' ? msg.returncode : -1,
+          output: String(msg.output || ''),
+          error: msg.error ? String(msg.error) : undefined,
+        });
+      }
+      return;
+    }
+    if (msg.status === 'error' && /Unknown command: guide_/i.test(String(msg.message || ''))) {
+      setGuideNeedsUpdate(true);
+    }
     if (handleGuideMessage(msg)) {
+      setGuideNeedsUpdate(false);
       return;
     }
     if (typeof msg.bt_name === 'string' && msg.bt_name) {
@@ -2451,6 +2477,69 @@ function AppContent({
     }
   };
 
+  // --- Install the Guide Mode update on the robot over Bluetooth -------------
+  const runRobotShell = (cmd: string, timeoutMs = 60000): Promise<any> => {
+    const once = () =>
+      new Promise<any>((resolve) => {
+        if (!activeConnection.current) {
+          resolve({ success: false, returncode: -1, output: '', error: 'Not connected to the robot.' });
+          return;
+        }
+        const trimmed = cmd.trim();
+        const timer = setTimeout(() => {
+          if (shellWaiterRef.current?.cmd === trimmed) shellWaiterRef.current = null;
+          resolve({ success: false, returncode: -1, output: '', error: 'Timed out waiting for the robot.' });
+        }, timeoutMs);
+        shellWaiterRef.current = { cmd: trimmed, resolve, timer };
+        void sendSilentJsonCommand({ command: 'bt_shell', cmd: trimmed });
+      });
+    return (async () => {
+      for (let attempt = 0; attempt < 15; attempt++) {
+        const res = await once();
+        if (!res.success && /Another command is still running/i.test(res.error || '')) {
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
+        return res;
+      }
+      return { success: false, returncode: -1, output: '', error: 'The robot terminal stayed busy.' };
+    })();
+  };
+
+  const ensureRobotShell = async (): Promise<boolean> => {
+    if (btSshEnabledRef.current) return true;
+    userDesiredBtSshRef.current = true;
+    void sendSilentJsonCommand({ command: 'bt_ssh', enabled: true });
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      if (btSshEnabledRef.current) return true;
+    }
+    return btSshEnabledRef.current;
+  };
+
+  const handleInstallRobotUpdate = async () => {
+    if (!activeConnection.current || robotUpdate?.running) return;
+    setRobotUpdate({ running: true, pct: 0, text: 'Starting…' });
+    addLog('Installing the Guide Mode update on the robot over Bluetooth…', 'info');
+    try {
+      const mod = await import('./src/update/robotUpdate');
+      const ok = await mod.runRobotUpdate({
+        runShell: runRobotShell,
+        ensureShell: ensureRobotShell,
+        progress: (pct: number, text: string) =>
+          setRobotUpdate({ running: pct >= 0 && pct < 100, pct: Math.max(0, pct), text }),
+        log: (text: string, type: any = 'info') => addLog(text, type),
+      });
+      if (ok) {
+        addLog('Guide Mode update installed. The robot service is restarting – reconnect in ~30 s.', 'success');
+        setGuideNeedsUpdate(false);
+      }
+    } catch (e: any) {
+      setRobotUpdate({ running: false, pct: 0, text: `Update failed: ${e?.message || e}` });
+      addLog(`Robot update failed: ${e?.message || e}`, 'error');
+    }
+  };
+
   const handleSaveGuideConfig = (config: Record<string, any>) => {
     sendJsonCommand({ command: 'guide_config', config });
   };
@@ -3405,6 +3494,9 @@ Conform strictly to JSON state machine specification:
           onControl={handleGuideControl}
           onSaveConfig={handleSaveGuideConfig}
           onCalibrate={handleCalibrateMotors}
+          robotUpdate={robotUpdate}
+          guideNeedsUpdate={guideNeedsUpdate}
+          onInstallUpdate={handleInstallRobotUpdate}
         />
       ) : (
         <ManagerView

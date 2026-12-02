@@ -226,6 +226,24 @@ messages (`state`, `said`, `heard`, `guidance`, `hazard`, `decision`, `arrived`,
 | `tools/train_guide_vision.py` | Train / export the indoor+outdoor model |
 | `webapp/` | Updated gigi-app website with the **🧭 Guide Mode** tab |
 
+## Installing on the robot over Bluetooth (from the website)
+
+Works from a Mac, and the robot does not need internet:
+
+1. Run the website locally (`cd webapp && npm install && npm run web`) and
+   open `http://localhost:3000/gigi-app/` in Chrome.
+2. Connect to the robot over Bluetooth as usual.
+3. Open **🧭 Guide Mode** → **⬆️ INSTALL UPDATE OVER BLUETOOTH**.
+
+The site bundles the robot files from this repository
+(`webapp/src/update/robotFiles.ts`), turns on the robot's Bluetooth terminal,
+sends each file gzipped in small pieces, checks SHA-256 on the robot, backs
+up the old files to `/home/orangepi/gigi_backup_<time>.tgz`, installs, checks
+that the code loads, and restarts `gigi-bluetooth.service`. Reconnect after
+about 30 seconds. Bluetooth settings (`Setup/`) are never touched.
+`webapp/GUIDE_TAB.patch` (for the upstream gigi-app repo) does not include
+this updater, because it needs the robot files from this repository.
+
 ## Connecting the website over Wi-Fi
 
 If Bluetooth won't connect, put the robot on the same Wi-Fi as your computer,

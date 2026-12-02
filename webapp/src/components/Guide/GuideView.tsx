@@ -43,6 +43,9 @@ export interface GuideViewProps {
   onControl: (action: string, extra?: Record<string, any>) => void;
   onSaveConfig: (config: Record<string, any>) => void;
   onCalibrate: () => void;
+  robotUpdate?: { running: boolean; pct: number; text: string } | null;
+  guideNeedsUpdate?: boolean;
+  onInstallUpdate?: () => void;
 }
 
 const QUICK_TARGETS = ['door', 'exit', 'chair', 'stairs', 'table', 'elevator', 'toilet', 'kitchen', 'classroom'];
@@ -96,6 +99,9 @@ export const GuideView: React.FC<GuideViewProps> = ({
   onControl,
   onSaveConfig,
   onCalibrate,
+  robotUpdate,
+  guideNeedsUpdate,
+  onInstallUpdate,
 }) => {
   const connected = connectionStatus === 'connected';
   const [targetText, setTargetText] = useState('');
@@ -231,6 +237,44 @@ export const GuideView: React.FC<GuideViewProps> = ({
           <Btn label="↻ Refresh" color="#48446B" onPress={onRefresh} />
         </View>
       </View>
+
+      {/* ---------------- Install / update robot code over Bluetooth ---------------- */}
+      {onInstallUpdate && (
+        <View style={styles.card}>
+          <View style={[styles.cardHeaderAccent, { backgroundColor: guideNeedsUpdate ? '#E5384F' : '#48446B' }]} />
+          <Text style={styles.cardSectionTitle}>⬆️ Install Guide Mode on the robot (over Bluetooth)</Text>
+          {guideNeedsUpdate && (
+            <Text style={[g.note, { color: '#E5384F', fontWeight: '700' }]}>
+              This robot is running older code without Guide Mode. Install the update below.
+            </Text>
+          )}
+          <Text style={g.note}>
+            Sends the new robot files from this computer to the robot through the current Bluetooth connection (the robot
+            does not need internet). Files are checked before installing, the old ones are backed up, and Bluetooth settings
+            are not changed. At the end the robot service restarts and Bluetooth disconnects – reconnect after ~30 seconds.
+          </Text>
+          {robotUpdate && (
+            <View style={{ marginTop: 10 }}>
+              <View style={g.barTrack}>
+                <View style={[g.barFill, { width: `${robotUpdate.pct}%`, backgroundColor: robotUpdate.text.startsWith('Update failed') ? '#E5384F' : '#1F9D6B' }]} />
+              </View>
+              <Text style={[g.small, robotUpdate.text.startsWith('Update failed') && { color: '#E5384F' }]}>
+                {robotUpdate.pct > 0 ? `${robotUpdate.pct}% · ` : ''}{robotUpdate.text}
+              </Text>
+            </View>
+          )}
+          <View style={g.row}>
+            <Btn
+              label={robotUpdate?.running ? 'Installing…' : '⬆️ INSTALL UPDATE OVER BLUETOOTH'}
+              color="#5E43F3"
+              onPress={onInstallUpdate}
+              off={!!robotUpdate?.running || isGuideRunning}
+              flex
+            />
+          </View>
+          {isGuideRunning && <Text style={g.small}>Stop guide mode before updating.</Text>}
+        </View>
+      )}
 
       {/* ---------------- Destination ---------------- */}
       <View style={styles.card}>
