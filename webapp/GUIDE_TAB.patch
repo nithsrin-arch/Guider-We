@@ -1,5 +1,5 @@
 diff --git a/App.tsx b/App.tsx
-index f17e706..33c7429 100644
+index f17e706..250ad30 100644
 --- a/App.tsx
 +++ b/App.tsx
 @@ -22,6 +22,7 @@ import {
@@ -103,7 +103,123 @@ index f17e706..33c7429 100644
      if (typeof msg.bt_name === 'string' && msg.bt_name) {
        connectedBtNameRef.current = msg.bt_name;
        setConnectedBtName(msg.bt_name);
-@@ -2244,6 +2314,45 @@ function AppContent({
+@@ -2027,6 +2097,8 @@ function AppContent({
+           e?.name === 'NetworkError' || /failed to open serial port/i.test(errMsg);
+         const friendlyError = isCancelled
+           ? 'Connection cancelled: No device was selected.'
++          : isOpenFailed && typeof navigator !== 'undefined' && /Macintosh|Mac OS X/i.test(navigator.userAgent)
++            ? 'Failed to open the Bluetooth serial port on this Mac. Close other tabs/apps using the robot, then in System Settings → Bluetooth click ⓘ next to the robot → Forget This Device, turn Bluetooth off/on, pair again and pick the robot (not "Bluetooth-Incoming-Port"). If the robot is on Wi-Fi you can also use "Connect over Wi-Fi" below.'
+           : isOpenFailed
+             ? 'Failed to open Bluetooth serial port. On Windows, try selecting the other "Standard Serial over Bluetooth link" COM port (Outgoing, not Incoming). If this computer connected to this Gigi previously, remove/forget the robot in your OS Bluetooth settings and pair it again; otherwise verify Gigi is on and not connected to another tab or computer.'
+             : errMsg || 'Failed to connect via Web Serial.';
+@@ -2090,6 +2162,106 @@ function AppContent({
+     }
+   };
+ 
++  // --- Wi-Fi (WebSocket) link -------------------------------------------------
++  // Alternative to Bluetooth: talks to the robot daemon's existing WebSocket
++  // listener (port 5007) with the same newline-delimited JSON protocol.
++  const connectToGigiWifi = async (rawHost: string) => {
++    const host = (rawHost || '').trim().replace(/^wss?:\/\//i, '').replace(/\/.*$/, '');
++    if (!host) {
++      setConnectionError('Enter the robot\'s IP address (shown in the Wi-Fi panel or your router).');
++      return;
++    }
++    try {
++      if (typeof localStorage !== 'undefined') localStorage.setItem('guider_robot_host', host);
++    } catch {}
++    const attemptId = ++connectionAttemptIdRef.current;
++    const isStaleAttempt = () => connectionAttemptIdRef.current !== attemptId;
++    const url = `ws://${/:\d+$/.test(host) ? host : `${host}:5007`}`;
++    setConnectionError(null);
++    setConnectionStatus('connecting');
++    addLog(`Initiating WI-FI link to ${url}...`, 'info');
++
++    let ws: any;
++    try {
++      ws = new (globalThis as any).WebSocket(url);
++    } catch (e: any) {
++      setConnectionStatus('disconnected');
++      setConnectionError(`Invalid robot address: ${e?.message || url}`);
++      return;
++    }
++    let opened = false;
++    let isDisconnecting = false;
++    const openTimer = setTimeout(() => {
++      if (!opened) {
++        try { ws.close(); } catch {}
++      }
++    }, 6000);
++
++    ws.onopen = () => {
++      clearTimeout(openTimer);
++      if (isStaleAttempt()) {
++        try { ws.close(); } catch {}
++        return;
++      }
++      opened = true;
++      activeConnection.current = {
++        send: async (data: string) => {
++          if (ws.readyState !== 1) throw new Error('Wi-Fi link is not open');
++          ws.send(data);
++        },
++        disconnect: async () => {
++          if (isDisconnecting) return;
++          isDisconnecting = true;
++          if (handshakeTimeoutRef.current) {
++            clearTimeout(handshakeTimeoutRef.current);
++            handshakeTimeoutRef.current = null;
++          }
++          if (fallbackQueryRef.current) {
++            clearTimeout(fallbackQueryRef.current);
++            fallbackQueryRef.current = null;
++          }
++          try { ws.close(); } catch {}
++          setConnectionStatus('disconnected');
++        },
++      };
++      setConnectionStatus('connected');
++      addLog('Wi-Fi connection established successfully!', 'success');
++      setIsLoadingScripts(true);
++      if (handshakeTimeoutRef.current) clearTimeout(handshakeTimeoutRef.current);
++      handshakeTimeoutRef.current = setTimeout(() => {
++        addLog('Handshake timeout: No response from the robot over Wi-Fi. Disconnecting...', 'error');
++        setConnectionError('Handshake timeout over Wi-Fi. Check that gigi-bluetooth.service is running on the robot.');
++        disconnectFromGigi();
++      }, 6000);
++      if (fallbackQueryRef.current) clearTimeout(fallbackQueryRef.current);
++      fallbackQueryRef.current = setTimeout(() => {
++        sendRawCommand('STATUS');
++        sendRawCommand('LIST');
++        sendRawCommand('CALIB_GET');
++      }, 500);
++    };
++    ws.onmessage = (event: any) => {
++      if (isStaleAttempt()) return;
++      handleIncomingData(typeof event.data === 'string' ? event.data : String(event.data));
++    };
++    ws.onclose = () => {
++      clearTimeout(openTimer);
++      if (isStaleAttempt()) return;
++      if (!opened) {
++        setConnectionStatus('disconnected');
++        const msg = `Could not reach the robot at ${url}. Make sure the robot and this computer are on the same Wi-Fi network and the IP address is correct.`;
++        setConnectionError(msg);
++        addLog(`Wi-Fi link failed: ${msg}`, 'error');
++      } else if (!isDisconnecting) {
++        addLog('Wi-Fi connection closed by the robot.', 'info');
++        disconnectFromGigi();
++      }
++    };
++    ws.onerror = () => {
++      // onclose follows with the user-facing message.
++    };
++  };
++
+   const disconnectFromGigi = () => {
+     connectionAttemptIdRef.current += 1;
+     if (handshakeTimeoutRef.current) {
+@@ -2244,6 +2416,45 @@ function AppContent({
      sendRawCommand('STOP');
    };
  
@@ -149,7 +265,7 @@ index f17e706..33c7429 100644
    // Planner Methods
    const handleUpdateMeta = (key: string, value: string) => {
      setCurrentPlan((prev: any) => ({
-@@ -2785,7 +2894,7 @@ Conform strictly to JSON state machine specification:
+@@ -2785,7 +2996,7 @@ Conform strictly to JSON state machine specification:
        {/* HUD Bar */}
        <View style={styles.hudBar}>
          <View style={styles.hudTitleContainer}>
@@ -158,7 +274,7 @@ index f17e706..33c7429 100644
            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
              <Text style={[styles.hudSubTitle, { marginTop: 0 }]}>Your Interactive Learning Portal</Text>
              {isAuthenticated ? (
-@@ -3016,6 +3125,24 @@ Conform strictly to JSON state machine specification:
+@@ -3016,6 +3227,24 @@ Conform strictly to JSON state machine specification:
              Interaction Designer
            </Text>
          </TouchableOpacity>
@@ -183,7 +299,15 @@ index f17e706..33c7429 100644
          {userRole === 'admin' && (
            <TouchableOpacity
              style={[styles.tabButton, activeTab === 'manager' && styles.tabButtonActive]}
-@@ -3159,6 +3286,23 @@ Conform strictly to JSON state machine specification:
+@@ -3044,6 +3273,7 @@ Conform strictly to JSON state machine specification:
+           setSelectedBtDevice={setSelectedBtDevice}
+           sortedBtDevices={sortedBtDevices}
+           connectToGigi={connectToGigi}
++          connectToGigiWifi={connectToGigiWifi}
+           disconnectFromGigi={disconnectFromGigi}
+           logFilter={logFilter}
+           setLogFilter={setLogFilter}
+@@ -3159,6 +3389,23 @@ Conform strictly to JSON state machine specification:
            handleCalibrateMotors={handleCalibrateMotors}
            sendRawCommand={sendRawCommand}
          />
@@ -233,6 +357,79 @@ index b97fb08..054e853 100644
            <Text style={styles.authSubtitle}>Access Lock Screen</Text>
  
            <TextInput
+diff --git a/src/components/Console/ConsoleView.tsx b/src/components/Console/ConsoleView.tsx
+index 08dd67d..815d0df 100644
+--- a/src/components/Console/ConsoleView.tsx
++++ b/src/components/Console/ConsoleView.tsx
+@@ -19,6 +19,7 @@ export interface ConsoleViewProps {
+   setSelectedBtDevice: (device: any) => void;
+   sortedBtDevices: any[];
+   connectToGigi: () => void;
++  connectToGigiWifi?: (host: string) => void;
+   disconnectFromGigi: () => void;
+   logFilter: 'all' | 'info' | 'output' | 'error';
+   setLogFilter: (filter: 'all' | 'info' | 'output' | 'error') => void;
+@@ -60,6 +61,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
+   setSelectedBtDevice,
+   sortedBtDevices,
+   connectToGigi,
++  connectToGigiWifi,
+   disconnectFromGigi,
+   logFilter,
+   setLogFilter,
+@@ -89,6 +91,13 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
+   onStopBtShellCommand,
+   onClearBtShell,
+ }) => {
++  const [wifiHost, setWifiHost] = useState<string>(() => {
++    try {
++      return (typeof localStorage !== 'undefined' && localStorage.getItem('guider_robot_host')) || '';
++    } catch {
++      return '';
++    }
++  });
+   const [customSsid, setCustomSsid] = useState('');
+   const [customPassword, setCustomPassword] = useState('');
+   const [showPassword, setShowPassword] = useState(false);
+@@ -256,6 +265,38 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
+           </TouchableOpacity>
+         )}
+ 
++        {/* Wi-Fi alternative to Bluetooth */}
++        {connectToGigiWifi && connectionStatus === 'disconnected' && (
++          <View style={{ marginTop: 14, padding: 12, borderRadius: 10, borderWidth: 1.5, borderColor: '#E2DFF0', backgroundColor: '#FAF9FF' }}>
++            <Text style={{ color: '#2A2738', fontSize: 14, fontWeight: '700' }}>📶 Or connect over Wi-Fi</Text>
++            <Text style={{ color: '#706B8E', fontSize: 12, marginTop: 4, lineHeight: 17 }}>
++              If Bluetooth fails, use the robot's IP address (robot and this computer on the same Wi-Fi).
++            </Text>
++            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 } as any}>
++              <TextInput
++                style={[styles.input, { flex: 1, marginBottom: 0 }]}
++                value={wifiHost}
++                onChangeText={setWifiHost}
++                placeholder="Robot IP, e.g. 192.168.1.42"
++                placeholderTextColor="#8A86A8"
++                autoCapitalize="none"
++                autoCorrect={false}
++                onSubmitEditing={() => connectToGigiWifi(wifiHost)}
++                accessibilityLabel="Robot IP address"
++              />
++              <TouchableOpacity
++                style={[styles.connectButton, { marginTop: 0, paddingHorizontal: 16 }]}
++                onPress={() => connectToGigiWifi(wifiHost)}
++                activeOpacity={0.85}
++                accessibilityRole="button"
++                accessibilityLabel="Connect over Wi-Fi"
++              >
++                <Text style={styles.buttonText}>Connect over Wi-Fi</Text>
++              </TouchableOpacity>
++            </View>
++          </View>
++        )}
++
+         {connectionError && (
+           <View style={styles.errorContainer}>
+             <Text style={styles.errorText}> Connection Failure: {connectionError}</Text>
 diff --git a/src/components/Guide/GuideView.tsx b/src/components/Guide/GuideView.tsx
 new file mode 100644
 index 0000000..aa2186e

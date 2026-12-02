@@ -2097,6 +2097,8 @@ function AppContent({
           e?.name === 'NetworkError' || /failed to open serial port/i.test(errMsg);
         const friendlyError = isCancelled
           ? 'Connection cancelled: No device was selected.'
+          : isOpenFailed && typeof navigator !== 'undefined' && /Macintosh|Mac OS X/i.test(navigator.userAgent)
+            ? 'Failed to open the Bluetooth serial port on this Mac. Close other tabs/apps using the robot, then in System Settings → Bluetooth click ⓘ next to the robot → Forget This Device, turn Bluetooth off/on, pair again and pick the robot (not "Bluetooth-Incoming-Port"). If the robot is on Wi-Fi you can also use "Connect over Wi-Fi" below.'
           : isOpenFailed
             ? 'Failed to open Bluetooth serial port. On Windows, try selecting the other "Standard Serial over Bluetooth link" COM port (Outgoing, not Incoming). If this computer connected to this Gigi previously, remove/forget the robot in your OS Bluetooth settings and pair it again; otherwise verify Gigi is on and not connected to another tab or computer.'
             : errMsg || 'Failed to connect via Web Serial.';
@@ -2158,6 +2160,106 @@ function AppContent({
         addLog(`Bluetooth link error: ${e.message}`, 'error');
       }
     }
+  };
+
+  // --- Wi-Fi (WebSocket) link -------------------------------------------------
+  // Alternative to Bluetooth: talks to the robot daemon's existing WebSocket
+  // listener (port 5007) with the same newline-delimited JSON protocol.
+  const connectToGigiWifi = async (rawHost: string) => {
+    const host = (rawHost || '').trim().replace(/^wss?:\/\//i, '').replace(/\/.*$/, '');
+    if (!host) {
+      setConnectionError('Enter the robot\'s IP address (shown in the Wi-Fi panel or your router).');
+      return;
+    }
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem('guider_robot_host', host);
+    } catch {}
+    const attemptId = ++connectionAttemptIdRef.current;
+    const isStaleAttempt = () => connectionAttemptIdRef.current !== attemptId;
+    const url = `ws://${/:\d+$/.test(host) ? host : `${host}:5007`}`;
+    setConnectionError(null);
+    setConnectionStatus('connecting');
+    addLog(`Initiating WI-FI link to ${url}...`, 'info');
+
+    let ws: any;
+    try {
+      ws = new (globalThis as any).WebSocket(url);
+    } catch (e: any) {
+      setConnectionStatus('disconnected');
+      setConnectionError(`Invalid robot address: ${e?.message || url}`);
+      return;
+    }
+    let opened = false;
+    let isDisconnecting = false;
+    const openTimer = setTimeout(() => {
+      if (!opened) {
+        try { ws.close(); } catch {}
+      }
+    }, 6000);
+
+    ws.onopen = () => {
+      clearTimeout(openTimer);
+      if (isStaleAttempt()) {
+        try { ws.close(); } catch {}
+        return;
+      }
+      opened = true;
+      activeConnection.current = {
+        send: async (data: string) => {
+          if (ws.readyState !== 1) throw new Error('Wi-Fi link is not open');
+          ws.send(data);
+        },
+        disconnect: async () => {
+          if (isDisconnecting) return;
+          isDisconnecting = true;
+          if (handshakeTimeoutRef.current) {
+            clearTimeout(handshakeTimeoutRef.current);
+            handshakeTimeoutRef.current = null;
+          }
+          if (fallbackQueryRef.current) {
+            clearTimeout(fallbackQueryRef.current);
+            fallbackQueryRef.current = null;
+          }
+          try { ws.close(); } catch {}
+          setConnectionStatus('disconnected');
+        },
+      };
+      setConnectionStatus('connected');
+      addLog('Wi-Fi connection established successfully!', 'success');
+      setIsLoadingScripts(true);
+      if (handshakeTimeoutRef.current) clearTimeout(handshakeTimeoutRef.current);
+      handshakeTimeoutRef.current = setTimeout(() => {
+        addLog('Handshake timeout: No response from the robot over Wi-Fi. Disconnecting...', 'error');
+        setConnectionError('Handshake timeout over Wi-Fi. Check that gigi-bluetooth.service is running on the robot.');
+        disconnectFromGigi();
+      }, 6000);
+      if (fallbackQueryRef.current) clearTimeout(fallbackQueryRef.current);
+      fallbackQueryRef.current = setTimeout(() => {
+        sendRawCommand('STATUS');
+        sendRawCommand('LIST');
+        sendRawCommand('CALIB_GET');
+      }, 500);
+    };
+    ws.onmessage = (event: any) => {
+      if (isStaleAttempt()) return;
+      handleIncomingData(typeof event.data === 'string' ? event.data : String(event.data));
+    };
+    ws.onclose = () => {
+      clearTimeout(openTimer);
+      if (isStaleAttempt()) return;
+      if (!opened) {
+        setConnectionStatus('disconnected');
+        const msg = `Could not reach the robot at ${url}. Make sure the robot and this computer are on the same Wi-Fi network and the IP address is correct.`;
+        setConnectionError(msg);
+        addLog(`Wi-Fi link failed: ${msg}`, 'error');
+      } else if (!isDisconnecting) {
+        addLog('Wi-Fi connection closed by the robot.', 'info');
+        disconnectFromGigi();
+      }
+    };
+    ws.onerror = () => {
+      // onclose follows with the user-facing message.
+    };
   };
 
   const disconnectFromGigi = () => {
@@ -3171,6 +3273,7 @@ Conform strictly to JSON state machine specification:
           setSelectedBtDevice={setSelectedBtDevice}
           sortedBtDevices={sortedBtDevices}
           connectToGigi={connectToGigi}
+          connectToGigiWifi={connectToGigiWifi}
           disconnectFromGigi={disconnectFromGigi}
           logFilter={logFilter}
           setLogFilter={setLogFilter}

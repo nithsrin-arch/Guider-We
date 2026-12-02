@@ -19,6 +19,7 @@ export interface ConsoleViewProps {
   setSelectedBtDevice: (device: any) => void;
   sortedBtDevices: any[];
   connectToGigi: () => void;
+  connectToGigiWifi?: (host: string) => void;
   disconnectFromGigi: () => void;
   logFilter: 'all' | 'info' | 'output' | 'error';
   setLogFilter: (filter: 'all' | 'info' | 'output' | 'error') => void;
@@ -60,6 +61,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   setSelectedBtDevice,
   sortedBtDevices,
   connectToGigi,
+  connectToGigiWifi,
   disconnectFromGigi,
   logFilter,
   setLogFilter,
@@ -89,6 +91,13 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   onStopBtShellCommand,
   onClearBtShell,
 }) => {
+  const [wifiHost, setWifiHost] = useState<string>(() => {
+    try {
+      return (typeof localStorage !== 'undefined' && localStorage.getItem('guider_robot_host')) || '';
+    } catch {
+      return '';
+    }
+  });
   const [customSsid, setCustomSsid] = useState('');
   const [customPassword, setCustomPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -254,6 +263,38 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
           >
             <Text style={styles.buttonText}>Disconnect from Gigi</Text>
           </TouchableOpacity>
+        )}
+
+        {/* Wi-Fi alternative to Bluetooth */}
+        {connectToGigiWifi && connectionStatus === 'disconnected' && (
+          <View style={{ marginTop: 14, padding: 12, borderRadius: 10, borderWidth: 1.5, borderColor: '#E2DFF0', backgroundColor: '#FAF9FF' }}>
+            <Text style={{ color: '#2A2738', fontSize: 14, fontWeight: '700' }}>📶 Or connect over Wi-Fi</Text>
+            <Text style={{ color: '#706B8E', fontSize: 12, marginTop: 4, lineHeight: 17 }}>
+              If Bluetooth fails, use the robot's IP address (robot and this computer on the same Wi-Fi).
+            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 } as any}>
+              <TextInput
+                style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                value={wifiHost}
+                onChangeText={setWifiHost}
+                placeholder="Robot IP, e.g. 192.168.1.42"
+                placeholderTextColor="#8A86A8"
+                autoCapitalize="none"
+                autoCorrect={false}
+                onSubmitEditing={() => connectToGigiWifi(wifiHost)}
+                accessibilityLabel="Robot IP address"
+              />
+              <TouchableOpacity
+                style={[styles.connectButton, { marginTop: 0, paddingHorizontal: 16 }]}
+                onPress={() => connectToGigiWifi(wifiHost)}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Connect over Wi-Fi"
+              >
+                <Text style={styles.buttonText}>Connect over Wi-Fi</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         )}
 
         {connectionError && (

@@ -226,6 +226,15 @@ messages (`state`, `said`, `heard`, `guidance`, `hazard`, `decision`, `arrived`,
 | `tools/train_guide_vision.py` | Train / export the indoor+outdoor model |
 | `webapp/` | Updated gigi-app website with the **🧭 Guide Mode** tab |
 
+## Connecting the website over Wi-Fi
+
+If Bluetooth won't connect, put the robot on the same Wi-Fi as your computer,
+open **Chat & Manual Control**, type the robot's IP address under
+**📶 Or connect over Wi-Fi** and press **Connect over Wi-Fi**. This uses the
+robot's existing WebSocket listener on port 5007 with the same commands as
+Bluetooth. It works from `http://localhost:3000/gigi-app/`; browsers block it
+from the `https://` GitHub Pages site.
+
 ## Cold start
 
 Every time guide mode starts, **all guide parameters are reset to their
