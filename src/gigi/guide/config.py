@@ -66,7 +66,10 @@ class AlertMotorConfig:
     * ``none``  - log-only (simulation / no motor fitted).
     """
 
-    type: str = "l298n"
+    # Off by default (safety): driving a motor that shares the Orange Pi's
+    # supply can brown out and power off the board. Enable "l298n" or
+    # "servo" only after wiring the motor to its own supply.
+    type: str = "none"
     chip: str = "/dev/gpiochip4"
     in1: int = 10
     in2: int = 11

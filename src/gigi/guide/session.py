@@ -292,7 +292,7 @@ class GuideSession:
                 ignore = self.navigator.target.labels if self.navigator else set()
                 hz = self.hazards.assess(dets, now, ignore_labels=ignore)
                 if hz is not None:
-                    if hz.severity == "emergency":
+                    if hz.severity == "emergency" and hz.buzz:
                         self.feedback.cue("emergency")  # immediate, independent of speech
                     self._hazard_q.put(hz)
             self._stop.wait(max(0.0, period - (time.time() - start)))
@@ -308,7 +308,7 @@ class GuideSession:
             ignore = self.navigator.target.labels if self.navigator else set()
             hz = self.hazards.assess(dets, ignore_labels=ignore)
             if hz is not None:
-                if hz.severity == "emergency":
+                if hz.severity == "emergency" and hz.buzz:
                     self.feedback.cue("emergency")
                 self._hazard_q.put(hz)
 
@@ -493,7 +493,7 @@ class GuideSession:
             hz = self._hazard_q.get_nowait()
             self.last_hazard = hz
             self.reporter.emit("hazard", **hz.to_dict())
-            if hz.severity == "alert":
+            if hz.severity == "alert" and hz.buzz:
                 self.feedback.cue("alert")
             if self.state in ("guiding", "conversation", "arrived") or hz.severity == "emergency":
                 self.say(hz.message)

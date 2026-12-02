@@ -231,6 +231,7 @@ class HazardRule:
     message: str
     decision: str | None = None        # question asked in the decision phase
     in_path_only: bool = False         # only when |offset| < 0.5
+    buzz: bool = True                  # also fire the alert motor (False = voice only)
 
 
 HAZARD_RULES: list[HazardRule] = [
@@ -249,7 +250,8 @@ HAZARD_RULES: list[HazardRule] = [
     HazardRule(("construction cone", "wet floor sign", "pole", "fire hydrant", "trash can"), 0.06, 0.25,
                "Obstacle ahead: {label}. Step around it.", in_path_only=True),
     HazardRule(("dog",), 0.04, None, "There is a dog {side}."),
-    HazardRule(("person",), 0.22, None, "Someone is right in front of you.", in_path_only=True),
+    # Voice only: someone standing close to the camera must not run a motor.
+    HazardRule(("person",), 0.22, None, "Someone is right in front of you.", in_path_only=True, buzz=False),
 ]
 
 
@@ -261,6 +263,7 @@ class HazardEvent:
     decision: str | None = None
     side: str = "ahead"
     area: float = 0.0
+    buzz: bool = True
     timestamp: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
@@ -305,7 +308,7 @@ class HazardAssessor:
             msg = rule.message.format(side=side, label=det.label)
             if severity == "emergency":
                 msg = f"Stop! {msg}"
-            return HazardEvent(det.label, severity, msg, rule.decision, side, det.area_ratio)
+            return HazardEvent(det.label, severity, msg, rule.decision, side, det.area_ratio, buzz=rule.buzz)
         return None
 
     def snooze(self, label: str, seconds: float, now: float | None = None) -> None:

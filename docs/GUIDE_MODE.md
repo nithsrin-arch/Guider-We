@@ -43,8 +43,10 @@ conversation ──"take me to the door"──▶ guiding ──target close & c
 * Gigi (Orange Pi 5 Pro) with **calibrated** arm servos (the pat uses them).
 * USB camera pointing where the person walks. If the camera faces the person
   instead, set *Camera points → At the person* in the app (mirrors left/right).
-* **Alert motor** (pick one):
-  * *L298N + small DC/vibration motor* (default): IN1 → GPIO line 10 (GPIO4_B2),
+* **Alert motor** (pick one; **off by default** – choose it under *Guide settings →
+  Alert motor driver* only after the motor has its **own power supply** with a
+  shared ground, otherwise the current draw can power off the Orange Pi):
+  * *L298N + small DC/vibration motor*: IN1 → GPIO line 10 (GPIO4_B2),
     IN2 → line 11 (GPIO4_B3), ENA → line 16 (GPIO4_C0) on `/dev/gpiochip4`.
     Remove the ENA jumper, share ground with the Orange Pi, power the motor
     from its own supply. Same wiring as `gigi-verify dc_motor`.

@@ -119,7 +119,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
         hazards_enabled: guideConfig.hazards_enabled ?? true,
         use_llm: guideConfig.use_llm ?? false,
         pat_motor: guideConfig.pat_motor ?? 'right_elbow',
-        alert_type: guideConfig.alert_motor?.type ?? 'l298n',
+        alert_type: guideConfig.alert_motor?.type ?? 'none',
         speak_interval: String(guideConfig.speak_interval ?? 3),
       });
     }
@@ -434,9 +434,9 @@ export const GuideView: React.FC<GuideViewProps> = ({
         <Text style={styles.inputLabel}>Pat arm</Text>
         <Toggle value={draft.pat_motor} onChange={(v) => setDraft((p) => ({ ...p, pat_motor: v }))}
           labels={[['right_elbow', 'Right arm'], ['left_elbow', 'Left arm']]} />
-        <Text style={styles.inputLabel}>Alert motor driver</Text>
+        <Text style={styles.inputLabel}>Alert motor driver (off by default – enable only if the motor has its own power supply)</Text>
         <Toggle value={draft.alert_type} onChange={(v) => setDraft((p) => ({ ...p, alert_type: v }))}
-          labels={[['l298n', 'L298N DC/vibration'], ['servo', 'Spare servo ch.'], ['none', 'None (sim)']]} />
+          labels={[['none', 'Off (safe)'], ['l298n', 'L298N DC/vibration'], ['servo', 'Spare servo ch.']]} />
         <Text style={styles.inputLabel}>Hazard warnings (stop signs, vehicles, stairs…)</Text>
         <Toggle value={draft.hazards_enabled} onChange={(v) => setDraft((p) => ({ ...p, hazards_enabled: v }))} labels={[[true, 'On'], [false, 'Off']]} />
         <Text style={styles.inputLabel}>Free-form chat with LLM (needs Ollama/OpenAI on robot)</Text>

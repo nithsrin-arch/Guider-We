@@ -168,6 +168,18 @@ class TestHazards(unittest.TestCase):
         self.assertEqual(hz.severity, "emergency")
         self.assertTrue(hz.message.startswith("Stop!"))
 
+    def test_close_person_is_voice_only_and_motor_off_by_default(self):
+        hz = HazardAssessor().assess([det("person", 0.5, 0.5, 0.6, 0.8)], now=0)
+        self.assertIsNotNone(hz)
+        self.assertFalse(hz.buzz)
+        self.assertEqual(GuideConfig().alert_motor.type, "none")
+        session, _ = make_session([[det("person", 0.5, 0.5, 0.6, 0.8)]])
+        session.start(target="door")
+        session.step_perception_once()
+        session.tick()
+        self.assertNotIn("alert", session.feedback.alert.history)
+        session.shutdown()
+
     def test_small_or_ignored_objects(self):
         a = HazardAssessor()
         self.assertIsNone(a.assess([det("car", 0.5, 0.5, 0.05, 0.05)], now=0))
