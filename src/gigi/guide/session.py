@@ -1,0 +1,620 @@
+"""Guide-mode state machine: see -> guide -> pat, with alerts and decisions.
+
+Phases (``GuideSession.state``)::
+
+            +-------------+  "take me to the door"   +-----------+  arrived  +---------+
+  start --> | conversation| -----------------------> |  guiding  | --------> | arrived |--+
+            +-------------+ <----------------------- +-----------+           +---------+  |
+                  ^   ^        "stop" / quit             |    ^                            |
+                  |   |                         hazard w/|    | "yes" (continue)           |
+                  |   |                         question v    |                            |
+                  |   |                          +-----------+                             |
+                  |   +-- "continue" ----------- | decision  | -- "no"/timeout --> paused  |
+                  |                              +-----------+                             |
+                  +------------------------------------------------------------------------+
+            "help" from any phase -> help (emergency motor + spoken help) -> conversation
+
+Threads:
+
+* **Perception thread** - grabs frames, runs :class:`GuideDetector`, rates
+  hazards and fires the *alert motor* immediately for emergencies (so the
+  haptic warning is never delayed by speech).
+* **Main thread** - conversation, guidance speech, pat, decisions, and app
+  control commands (speech/face rendering must stay on the main thread).
+
+Run::
+
+    python -m gigi.guide.session                       # on the robot
+    python -m gigi.guide.session --target door         # skip the first question
+    python -m gigi.guide.session --sim --camera 0 --text           # laptop + keyboard
+    python -m gigi.guide.session --sim --video hallway.mp4 --say "take me to the door"
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import queue
+import select
+import sys
+import threading
+import time
+from typing import Any, Callable, Sequence
+
+import numpy as np
+
+from gigi.guide.config import GuideConfig, load_guide_config
+from gigi.guide.detector import Detection, GuideDetector
+from gigi.guide.dialogue import GuideDialogue, Intent, describe_scene, parse_decision, parse_intent
+from gigi.guide.events import ControlQueue, EventReporter
+from gigi.guide.feedback import PATTERNS, FeedbackController
+from gigi.guide.navigator import GuidanceUpdate, HazardAssessor, HazardEvent, Navigator, resolve_target
+
+logger = logging.getLogger("gigi.guide.session")
+
+STATES = ("conversation", "guiding", "decision", "arrived", "paused", "help", "stopped")
+
+
+# --------------------------------------------------------------------------
+# Robot I/O adapters
+# --------------------------------------------------------------------------
+
+class GuideIO:
+    """Interface the session needs from the robot (or a simulator)."""
+
+    movement: Any = None
+
+    def say(self, text: str) -> None:
+        raise NotImplementedError
+
+    def listen(self, timeout: float) -> str:
+        return ""
+
+    def get_frame(self) -> np.ndarray | None:
+        return None
+
+    def close(self) -> None:
+        pass
+
+
+class GigiRobotIO(GuideIO):
+    """Real robot: GigiRobot face + speech + hearing + vision + movement."""
+
+    def __init__(self, robot: Any = None) -> None:
+        if robot is None:
+            from gigi.core.robot import GigiRobot
+            from gigi.hardware.calibration import is_motor_calibrated
+
+            robot = GigiRobot(wakeup=is_motor_calibrated(), activity="Guide Mode")
+        self.robot = robot
+        self.movement = getattr(robot, "movement", None)
+        self._own_vision = False
+        vision = getattr(robot, "vision", None)
+        if vision is not None and getattr(vision, "latest_frame", None) is None:
+            try:
+                vision.run_vision()
+                self._own_vision = True
+                time.sleep(1.0)
+            except Exception as exc:
+                logger.error("Could not start vision: %s", exc)
+
+    def say(self, text: str) -> None:
+        try:
+            self.robot.run_character(viseme_data={"text": text, "file": None})
+        except Exception as exc:
+            logger.error("Speech failed (%s): %s", exc, text)
+
+    def listen(self, timeout: float) -> str:
+        hearing = getattr(self.robot, "hearing", None)
+        if not hearing:
+            time.sleep(min(timeout, 1.0))
+            return ""
+        try:
+            hearing.texts = []
+            self.robot.listen_backchannel(timeout=timeout, show_camera_feed=False)
+            return " ".join(t for t in hearing.texts if isinstance(t, str)).strip()
+        except Exception as exc:
+            logger.error("Listening failed: %s", exc)
+            return ""
+
+    def get_frame(self) -> np.ndarray | None:
+        vision = getattr(self.robot, "vision", None)
+        return vision.get_latest_frame() if vision is not None else None
+
+    def close(self) -> None:
+        vision = getattr(self.robot, "vision", None)
+        if self._own_vision and vision is not None:
+            try:
+                vision.stop_vision()
+            except Exception:
+                pass
+        if self.movement is not None and hasattr(self.movement, "release"):
+            try:
+                self.movement.release()
+            except Exception:
+                pass
+        face = getattr(self.robot, "face", None)
+        if face is not None and hasattr(face, "stop_face"):
+            try:
+                face.stop_face()
+            except Exception:
+                pass
+
+
+class SimIO(GuideIO):
+    """Laptop simulator: webcam/video frames, printed speech, typed/scripted input."""
+
+    def __init__(self, camera: int | None = None, video: str | None = None,
+                 text_input: bool = False, script: Sequence[str] = (), loop_video: bool = True,
+                 out: Callable[[str], None] = print) -> None:
+        self.text_input = text_input
+        self.script: list[str] = list(script)
+        self.spoken: list[str] = []
+        self.out = out
+        self.loop_video = loop_video
+        self.cap = None
+        self._lock = threading.Lock()
+        if camera is not None or video:
+            import cv2
+
+            self.cap = cv2.VideoCapture(video if video else camera)
+
+    def say(self, text: str) -> None:
+        self.spoken.append(text)
+        self.out(f"GIGI 🤖: {text}")
+
+    def listen(self, timeout: float) -> str:
+        if self.script:
+            line = self.script.pop(0)
+            self.out(f"PERSON 🧑: {line}")
+            return line
+        if self.text_input:
+            self.out(f"(type a reply within {timeout:.0f}s) > ")
+            try:
+                ready, _, _ = select.select([sys.stdin], [], [], timeout)
+            except (ValueError, OSError):
+                ready = []
+            if ready:
+                return sys.stdin.readline().strip()
+            return ""
+        time.sleep(min(timeout, 0.2))
+        return ""
+
+    def get_frame(self) -> np.ndarray | None:
+        if self.cap is None:
+            return np.zeros((480, 640, 3), dtype=np.uint8)
+        with self._lock:
+            ok, frame = self.cap.read()
+            if not ok and self.loop_video:
+                import cv2
+
+                self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                ok, frame = self.cap.read()
+        return frame if ok else None
+
+    def close(self) -> None:
+        if self.cap is not None:
+            self.cap.release()
+
+
+# --------------------------------------------------------------------------
+# Session
+# --------------------------------------------------------------------------
+
+class GuideSession:
+    def __init__(self, io: GuideIO, cfg: GuideConfig | None = None, detector: Any = None,
+                 reporter: EventReporter | None = None, control: ControlQueue | None = None,
+                 simulate_motors: bool | None = None) -> None:
+        self.io = io
+        self.cfg = cfg or load_guide_config()
+        self.detector = detector if detector is not None else GuideDetector.from_config(self.cfg)
+        self.reporter = reporter or EventReporter()
+        self.control = control
+        self.dialogue = GuideDialogue(self.cfg.use_llm)
+        self.mirror = str(self.cfg.camera_facing).lower() == "user"
+        self.hazards = HazardAssessor(self.cfg.hazard_cooldown, mirror=self.mirror)
+        self.feedback = FeedbackController(io.movement, self.cfg, simulate=simulate_motors,
+                                           on_event=lambda kind, detail: self.reporter.emit(kind, detail=detail))
+        self.state = "conversation"
+        self.navigator: Navigator | None = None
+        self.target_name = ""
+        self.last_guidance: GuidanceUpdate | None = None
+        self.last_hazard: HazardEvent | None = None
+        self.pending_decision: HazardEvent | None = None
+        self.last_heard = ""
+        self.last_said = ""
+        self.pending_text: list[str] = []
+        self._last_speak = 0.0
+        self._empty_listens = 0
+        self._stop = threading.Event()
+        self._dets_lock = threading.Lock()
+        self._detections: list[Detection] = []
+        self._det_seq = 0
+        self._nav_seq = -1
+        self._fps = 0.0
+        self._hazard_q: "queue.Queue[HazardEvent]" = queue.Queue()
+        self._perception: threading.Thread | None = None
+
+    # -- helpers ----------------------------------------------------------------
+    def set_state(self, state: str) -> None:
+        if state != self.state:
+            logger.info("[Guide] %s -> %s", self.state, state)
+            self.state = state
+            self.reporter.emit("state", state=state, target=self.target_name)
+            self.publish(force=True)
+
+    def say(self, text: str) -> None:
+        self.last_said = text
+        self._last_speak = time.time()
+        self.reporter.emit("said", text=text)
+        self.io.say(text)
+
+    def detections(self) -> tuple[list[Detection], int]:
+        with self._dets_lock:
+            return list(self._detections), self._det_seq
+
+    def snapshot(self) -> dict[str, Any]:
+        dets, _ = self.detections()
+        return {
+            "running": not self._stop.is_set(),
+            "state": self.state,
+            "target": self.target_name,
+            "guidance": self.last_guidance.to_dict() if self.last_guidance else None,
+            "hazard": self.last_hazard.to_dict() if self.last_hazard else None,
+            "decision": self.pending_decision.decision if self.pending_decision else None,
+            "detections": [d.to_dict() for d in sorted(dets, key=lambda d: -d.area_ratio)[:10]],
+            "detector": self.detector.info() if hasattr(self.detector, "info") else {},
+            "feedback": self.feedback.info(),
+            "fps": round(self._fps, 1),
+            "last_heard": self.last_heard,
+            "last_said": self.last_said,
+            "places": sorted(self.cfg.places),
+        }
+
+    def publish(self, force: bool = False) -> None:
+        self.reporter.write_status(self.snapshot(), force=force, push=force)
+
+    # -- perception thread -----------------------------------------------------
+    def _perception_loop(self) -> None:
+        period = 1.0 / max(0.5, float(self.cfg.fps))
+        last = time.time()
+        while not self._stop.is_set():
+            start = time.time()
+            frame = self.io.get_frame()
+            dets = self.detector.detect(frame) if frame is not None else []
+            with self._dets_lock:
+                self._detections = dets
+                self._det_seq += 1
+            now = time.time()
+            self._fps = 0.8 * self._fps + 0.2 * (1.0 / max(1e-3, now - last))
+            last = now
+            if self.cfg.hazards_enabled and self.state not in ("stopped",):
+                ignore = self.navigator.target.labels if self.navigator else set()
+                hz = self.hazards.assess(dets, now, ignore_labels=ignore)
+                if hz is not None:
+                    if hz.severity == "emergency":
+                        self.feedback.cue("emergency")  # immediate, independent of speech
+                    self._hazard_q.put(hz)
+            self._stop.wait(max(0.0, period - (time.time() - start)))
+
+    def step_perception_once(self) -> None:
+        """Synchronous single perception step (used by tests)."""
+        frame = self.io.get_frame()
+        dets = self.detector.detect(frame)
+        with self._dets_lock:
+            self._detections = dets
+            self._det_seq += 1
+        if self.cfg.hazards_enabled:
+            ignore = self.navigator.target.labels if self.navigator else set()
+            hz = self.hazards.assess(dets, ignore_labels=ignore)
+            if hz is not None:
+                if hz.severity == "emergency":
+                    self.feedback.cue("emergency")
+                self._hazard_q.put(hz)
+
+    # -- target handling ------------------------------------------------------------
+    def start_target(self, name: str) -> bool:
+        labels = getattr(self.detector, "labels", None)
+        spec = resolve_target(name, self.cfg.places, labels)
+        if spec is None:
+            self.say(self.dialogue.unknown_target(name))
+            return False
+        self.navigator = Navigator.from_config(spec, self.cfg)
+        self.target_name = spec.name
+        self.last_guidance = None
+        self.reporter.emit("target", target=spec.to_dict())
+        self.say(self.dialogue.start_guiding(spec.name))
+        self.set_state("guiding")
+        return True
+
+    # -- control commands from the app ----------------------------------------------
+    def handle_control(self, cmd: dict[str, Any]) -> None:
+        action = str(cmd.get("action", "")).lower()
+        self.reporter.emit("control", action=action)
+        if action in ("set_target", "navigate", "target"):
+            self.start_target(str(cmd.get("target", "")))
+        elif action == "text":  # typed utterance from the app = the person speaking
+            text = str(cmd.get("text", "")).strip()
+            if text:
+                self.pending_text.append(text)
+        elif action == "say":
+            self.say(str(cmd.get("text", ""))[:400])
+        elif action == "pause":
+            self.say("Pausing. Say continue when you are ready.")
+            self.set_state("paused")
+        elif action == "resume":
+            if self.navigator is not None:
+                self.say(f"Continuing to the {self.target_name}.")
+                self.set_state("guiding")
+            else:
+                self.set_state("conversation")
+        elif action == "describe":
+            dets, _ = self.detections()
+            self.say(describe_scene(dets, self.mirror))
+        elif action == "pat":
+            self.feedback.pat()
+        elif action in ("cue", "alert") and str(cmd.get("pattern", "alert")) in PATTERNS:
+            self.feedback.cue(str(cmd.get("pattern", "alert")))
+        elif action in PATTERNS:
+            self.feedback.cue(action)
+        elif action == "decision":
+            answer = str(cmd.get("answer", "")).lower()
+            if answer in ("yes", "no"):
+                self.pending_text.append(answer)
+        elif action == "help":
+            self.enter_help()
+        elif action == "reload_config":
+            self.cfg = load_guide_config()
+            self.hazards.cooldown = self.cfg.hazard_cooldown
+            self.say("Settings updated.")
+        elif action in ("stop", "quit", "end"):
+            self.say("Ending guide mode. Goodbye!")
+            self.stop()
+
+    def poll_control(self) -> None:
+        if self.control is None:
+            return
+        for cmd in self.control.poll():
+            try:
+                self.handle_control(cmd)
+            except Exception as exc:
+                logger.error("Control command %s failed: %s", cmd, exc)
+
+    # -- listening --------------------------------------------------------------------
+    def hear(self, timeout: float) -> str:
+        if self.pending_text:
+            text = self.pending_text.pop(0)
+        else:
+            self.reporter.emit("listening", timeout=timeout)
+            text = self.io.listen(timeout)
+        text = (text or "").strip()
+        if text:
+            self.last_heard = text
+            self.reporter.emit("heard", text=text)
+        return text
+
+    # -- phases ---------------------------------------------------------------------------
+    def enter_help(self) -> None:
+        self.feedback.cue("emergency")
+        self.set_state("help")
+        self.reporter.emit("help", message="Person asked for help")
+        self.say(self.dialogue.help_message())
+        self.navigator = None
+        self.target_name = ""
+        self.set_state("conversation")
+
+    def handle_intent(self, intent: Intent) -> None:
+        self.reporter.emit("intent", **intent.to_dict())
+        if intent.name == "navigate":
+            self.start_target(intent.target)
+        elif intent.name == "describe":
+            dets, _ = self.detections()
+            self.say(describe_scene(dets, self.mirror))
+        elif intent.name == "help":
+            self.enter_help()
+        elif intent.name == "stop":
+            self.say("Okay, I stopped. Tell me where you want to go, or say continue.")
+            self.set_state("paused" if self.navigator else "conversation")
+        elif intent.name == "resume":
+            if self.navigator is not None:
+                self.say(f"Okay, continuing to the {self.target_name}.")
+                self.set_state("guiding")
+            else:
+                self.say(self.dialogue.ask_destination())
+        elif intent.name == "repeat":
+            self.say(self.last_said or self.dialogue.ask_destination())
+        elif intent.name == "greet":
+            self.say("Hello! " + self.dialogue.ask_destination())
+        elif intent.name == "thanks":
+            self.say("You're welcome! I'm happy to help.")
+        elif intent.name == "quit":
+            self.say("Okay, ending guide mode. Goodbye!")
+            self.stop()
+        elif intent.name == "chat":
+            self.say(self.dialogue.chat(intent.text))
+
+    def tick_conversation(self) -> None:
+        text = self.hear(self.cfg.listen_timeout)
+        if not text:
+            self._empty_listens += 1
+            if self._empty_listens in (2, 6):
+                self.say(self.dialogue.ask_destination())
+            return
+        self._empty_listens = 0
+        self.handle_intent(parse_intent(text))
+
+    def tick_paused(self) -> None:
+        text = self.hear(self.cfg.listen_timeout)
+        if text:
+            self.handle_intent(parse_intent(text))
+
+    def run_decision(self, hz: HazardEvent) -> None:
+        """Decision-taking phase: cue, ask, listen, act."""
+        self.pending_decision = hz
+        self.set_state("decision")
+        self.feedback.cue("decision")
+        self.say(hz.decision or "Do you want to continue?")
+        deadline = time.time() + self.cfg.decision_timeout
+        answer = None
+        while time.time() < deadline and not self._stop.is_set():
+            self.poll_control()
+            if self.state != "decision":  # app changed the state (stop/help/new target)
+                self.pending_decision = None
+                return
+            text = self.hear(min(self.cfg.listen_timeout, max(1.0, deadline - time.time())))
+            if not text:
+                continue
+            intent = parse_intent(text)
+            if intent.name in ("help", "quit", "navigate"):
+                self.pending_decision = None
+                self.set_state("guiding" if self.navigator else "conversation")
+                self.handle_intent(intent)
+                return
+            answer = parse_decision(text)
+            if answer:
+                break
+        self.reporter.emit("decision", question=hz.decision, answer=answer or "timeout", label=hz.label)
+        self.pending_decision = None
+        # Don't ask about the same stop sign / crossing again right away.
+        self.hazards.snooze(hz.label, 30.0)
+        if answer == "yes":
+            self.feedback.cue("confirm")
+            self.say("Okay, let's continue carefully.")
+            self.set_state("guiding" if self.navigator else "conversation")
+        else:
+            self.say(self.dialogue.decision_timeout() if answer is None
+                     else "Okay, we'll wait here. Say continue when you are ready.")
+            self.set_state("paused")
+
+    def process_hazards(self) -> bool:
+        """Speak queued hazards; returns True if a decision phase ran."""
+        handled_decision = False
+        while not self._hazard_q.empty():
+            hz = self._hazard_q.get_nowait()
+            self.last_hazard = hz
+            self.reporter.emit("hazard", **hz.to_dict())
+            if hz.severity == "alert":
+                self.feedback.cue("alert")
+            if self.state in ("guiding", "conversation", "arrived") or hz.severity == "emergency":
+                self.say(hz.message)
+            if hz.decision and self.state == "guiding" and not handled_decision:
+                self.run_decision(hz)
+                handled_decision = True
+        return handled_decision
+
+    def tick_guiding(self) -> None:
+        if self.navigator is None:
+            self.set_state("conversation")
+            return
+        if self.pending_text:  # the person typed/said something via the app
+            self.handle_intent(parse_intent(self.pending_text.pop(0)))
+            return
+        dets, seq = self.detections()
+        if seq == self._nav_seq:
+            return
+        self._nav_seq = seq
+        update = self.navigator.update(dets)
+        self.last_guidance = update
+        if update.changed:
+            self.reporter.emit("guidance", **update.to_dict())
+        if update.phase == "arrived":
+            self.on_arrived()
+            return
+        since = time.time() - self._last_speak
+        if update.phase == "searching":
+            speak = since >= 2 * self.cfg.speak_interval
+        else:
+            speak = update.changed or since >= self.cfg.speak_interval
+        if speak:
+            self.say(update.message)
+
+    def on_arrived(self) -> None:
+        self.set_state("arrived")
+        self.feedback.pat()                 # the pat
+        self.feedback.cue("arrived")        # plus a short buzz on the feedback motor
+        self.reporter.emit("arrived", target=self.target_name)
+        self.say(self.dialogue.arrived(self.target_name))
+        self.navigator = None
+        self.say("Where would you like to go next?")
+        self.set_state("conversation")
+
+    # -- lifecycle ----------------------------------------------------------------------
+    def start(self, target: str | None = None) -> None:
+        self.reporter.emit("started", detector=self.detector.info() if hasattr(self.detector, "info") else {},
+                           feedback=self.feedback.info())
+        self._perception = threading.Thread(target=self._perception_loop, name="guide-perception", daemon=True)
+        self._perception.start()
+        self.publish(force=True)
+        if target or self.cfg.target:
+            self.say("Hi, I'm Gigi, your guide.")
+            self.start_target(target or self.cfg.target)
+        else:
+            self.say(self.dialogue.greeting())
+
+    def tick(self) -> None:
+        self.poll_control()
+        if self._stop.is_set():
+            return
+        if self.process_hazards():
+            return
+        if self.state == "guiding":
+            self.tick_guiding()
+        elif self.state == "paused":
+            self.tick_paused()
+        elif self.state in ("conversation", "arrived"):
+            self.tick_conversation()
+        self.publish()
+
+    def run(self, target: str | None = None, max_seconds: float | None = None) -> None:
+        self.start(target)
+        t0 = time.time()
+        try:
+            while not self._stop.is_set():
+                self.tick()
+                if max_seconds is not None and time.time() - t0 > max_seconds:
+                    break
+                time.sleep(0.05)
+        finally:
+            self.shutdown()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def shutdown(self) -> None:
+        self._stop.set()
+        if self._perception is not None:
+            self._perception.join(timeout=2.0)
+        self.feedback.stop()
+        self.state = "stopped"
+        self.reporter.emit("stopped")
+        self.publish(force=True)
+        self.io.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Gigi camera guide mode")
+    parser.add_argument("--target", help="Start guiding to this place immediately (e.g. door, chair, kitchen)")
+    parser.add_argument("--sim", action="store_true", help="No robot hardware: print speech, simulate motors")
+    parser.add_argument("--camera", type=int, help="Camera index for --sim")
+    parser.add_argument("--video", help="Video file for --sim")
+    parser.add_argument("--text", action="store_true", help="Type replies on the keyboard (--sim)")
+    parser.add_argument("--say", action="append", default=[], help="Scripted utterance (repeatable, --sim)")
+    parser.add_argument("--seconds", type=float, help="Stop after N seconds")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    cfg = load_guide_config()
+    if args.sim:
+        io: GuideIO = SimIO(camera=args.camera, video=args.video, text_input=args.text, script=args.say)
+    else:
+        io = GigiRobotIO()
+    session = GuideSession(io, cfg, control=ControlQueue(), simulate_motors=True if args.sim else None)
+    try:
+        session.run(target=args.target, max_seconds=args.seconds)
+    except KeyboardInterrupt:
+        session.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

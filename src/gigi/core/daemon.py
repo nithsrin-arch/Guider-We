@@ -32,8 +32,9 @@ Protocol:
     Supported JSON commands are ``run``, ``calibrate``, ``stop``, ``status``,
     ``list``, ``wifi_scan`` / ``wifi-scan``, ``wifi_status`` / ``wifi-status``,
     ``wifi_connect`` / ``wifi-connect``, ``sleep`` / ``pause``, ``wake``,
-    ``identify`` / ``wave``, ``save_plan``, ``save_custom_interaction``, and
-    ``exit``. Most commands also accept a plain-text form, such as
+    ``identify`` / ``wave``, ``save_plan``, ``save_custom_interaction``,
+    ``guide_status``, ``guide_config``, ``guide_control`` (camera guide mode),
+    and ``exit``. Most commands also accept a plain-text form, such as
     ``run reading_fluency``; unrecognized plain-text input is treated as a
     script name.
 
@@ -687,6 +688,9 @@ def scan_files() -> tuple[
         "calibrate": "calibrate_motors",
         "calibrate_motors": "calibrate_motors",
         "motor_calibration": "calibrate_motors",
+        "guide": "guide_mode",
+        "guidemode": "guide_mode",
+        "camera_guide": "guide_mode",
     }
     for alias, target in aliases.items():
         if target in demos and alias not in demos:
@@ -1507,6 +1511,14 @@ class ExecutionManager:
             """
             try:
                 for line in stream:
+                    # Guide mode publishes live events as "@@GIGI_GUIDE {json}"
+                    # lines; relay them to the connected app over the existing
+                    # transport (Bluetooth/TCP/WebSocket settings are unchanged).
+                    if line.startswith("@@GIGI_GUIDE "):
+                        event = _parse_guide_event(line)
+                        if event is not None:
+                            send_to_active_client(dict(event, status="guide_event"))
+                            continue
                     print(f"[{label}] {line.rstrip()}")
             except Exception:
                 pass
@@ -1775,6 +1787,136 @@ def pregenerate_activity_speech(plan_data: dict[str, Any], activity_folder: str)
 
 # --- Command Protocol Dispatch ---
 
+# --- Guide Mode (camera guidance) helpers ---
+
+def _parse_guide_event(line: str) -> dict[str, Any] | None:
+    """Return a guide-mode event dict from an activity stdout line, if any."""
+    try:
+        from gigi.guide.events import parse_event_line
+        return parse_event_line(line)
+    except Exception:
+        return None
+
+
+def _guide_is_running() -> bool:
+    if execution_manager is None:
+        return False
+    info = execution_manager.get_status()
+    name = str(info.get("name") or "")
+    return bool(info.get("running")) and name.replace(".py", "") == "guide_mode"
+
+
+def _run_guide_feedback_test(what: str) -> None:
+    """Exercise the pat or alert motor in a short-lived subprocess."""
+    base_dir = str(PROJECT_ROOT)
+    src_dir = os.path.join(base_dir, "src")
+    sub_env = dict(os.environ)
+    sub_env["PYTHONPATH"] = (
+        f"{src_dir}{os.pathsep}{sub_env['PYTHONPATH']}" if "PYTHONPATH" in sub_env else src_dir
+    )
+
+    def _worker() -> None:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "gigi.guide.feedback", "test", what],
+                cwd=base_dir, env=sub_env, capture_output=True, text=True, timeout=20,
+            )
+            send_to_active_client({
+                "status": "guide_test",
+                "what": what,
+                "ok": proc.returncode == 0,
+                "message": (proc.stdout or proc.stderr or "").strip()[-400:],
+            })
+        except Exception as e:
+            send_to_active_client({"status": "guide_test", "what": what, "ok": False, "message": str(e)})
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def handle_guide_command(command: str, msg: dict[str, Any] | None) -> None:
+    """Handle ``guide_status``, ``guide_config`` and ``guide_control``.
+
+    * ``{"command": "guide_status"}`` -> ``{"status": "guide_status", ...}``
+    * ``{"command": "guide_config"}`` returns the config; with ``"config": {...}``
+      it merges and saves the changes (and tells a running session to reload).
+    * ``{"command": "guide_control", "action": "set_target", "target": "door"}``
+      queues an action for the running session. Actions: ``set_target``,
+      ``text`` (typed utterance), ``say``, ``pause``, ``resume``, ``describe``,
+      ``pat``, ``cue`` (``pattern``: emergency/alert/decision/confirm/arrived),
+      ``decision`` (``answer``: yes/no), ``help``, ``stop``. ``pat``/``cue``
+      also work when guide mode is not running (hardware test).
+    """
+    from gigi.guide.config import load_guide_config, save_guide_config
+    from gigi.guide.events import append_control, read_status
+    from gigi.guide.feedback import PATTERNS
+
+    msg = msg or {}
+    if command == "guide_status":
+        cfg = load_guide_config()
+        model = cfg.resolve_model_path()
+        status = read_status() or {}
+        running = _guide_is_running()
+        if not running:
+            status["running"] = False
+        send_to_active_client({
+            "status": "guide_status",
+            "running": running,
+            "guide": status,
+            "config": cfg.to_dict(),
+            "model": str(model) if model else None,
+            "model_present": bool(model and model.exists() and model.stat().st_size > 1024),
+        })
+    elif command == "guide_config":
+        cfg = load_guide_config()
+        updates = msg.get("config")
+        if isinstance(updates, dict):
+            try:
+                cfg = cfg.merged(updates)
+                save_guide_config(cfg)
+                if _guide_is_running():
+                    append_control({"action": "reload_config"})
+            except Exception as e:
+                send_to_active_client({"status": "error", "message": f"Invalid guide config: {e}"})
+                return
+        send_to_active_client({"status": "guide_config", "config": cfg.to_dict(), "saved": isinstance(updates, dict)})
+    elif command == "guide_control":
+        action = str(msg.get("action") or "").lower()
+        if not action:
+            send_to_active_client({"status": "error", "message": "guide_control needs an 'action'."})
+            return
+        if _guide_is_running():
+            payload = {k: v for k, v in msg.items() if k != "command"}
+            append_control(payload)
+            send_to_active_client({"status": "guide_ack", "action": action})
+            return
+        test = None
+        if action == "pat":
+            test = "pat"
+        elif action in ("cue", "alert"):
+            test = str(msg.get("pattern") or "alert")
+        elif action in PATTERNS:
+            test = action
+        if test is None or (test != "pat" and test not in PATTERNS):
+            send_to_active_client({
+                "status": "error",
+                "message": "Guide mode is not running. Start it with 'run guide_mode' first.",
+            })
+            return
+        if execution_manager is not None and execution_manager.get_status().get("running"):
+            send_to_active_client({"status": "error", "message": "Another activity is running; stop it before testing motors."})
+            return
+        if test == "pat":
+            from gigi.hardware.calibration import is_motor_calibrated
+            if not is_motor_calibrated():
+                send_to_active_client({
+                    "status": "error", "error": "uncalibrated", "requires_calibration": True,
+                    "message": "Pat uses the arm servos; please run motor calibration first.",
+                })
+                return
+        send_to_active_client({"status": "guide_ack", "action": action, "test": test})
+        _run_guide_feedback_test(test)
+
+
 def process_command_line(line: str) -> None:
     """Parse and dispatch one application command without its newline delimiter.
 
@@ -1829,7 +1971,8 @@ def process_command_line(line: str) -> None:
                 "identify", "wave",
                 "wifi_hotspot", "wifi-hotspot", "wifi_hotspot_stop", "wifi-hotspot-stop",
                 "bt_ssh", "bt-ssh", "bt_ssh_enable", "bt-ssh-enable",
-                "bt_ssh_disable", "bt-ssh-disable", "bt_ssh_status", "bt-ssh-status"
+                "bt_ssh_disable", "bt-ssh-disable", "bt_ssh_status", "bt-ssh-status",
+                "guide_status",
             ]:
                 command = first_word
                 if len(parts) > 1:
@@ -3108,6 +3251,12 @@ def process_command_line(line: str) -> None:
                 "status": "error",
                 "message": f"Failed to save motor calibration: {e}",
             })
+
+    elif command in ("guide_status", "guide_config", "guide_control"):
+        try:
+            handle_guide_command(command, msg if isinstance(msg, dict) else None)
+        except Exception as e:
+            send_to_active_client({"status": "error", "message": f"Guide mode error: {e}"})
 
     elif command == "exit":
         send_to_active_client({"status": "exiting", "message": "Goodbye!"})

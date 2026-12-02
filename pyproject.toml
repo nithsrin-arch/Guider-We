@@ -50,6 +50,9 @@ perception = [
     "face_recognition>=1.3.0",
     "deepface>=0.0.79",
 ]
+guide = [
+    "onnxruntime>=1.16.0",
+]
 verification = [
     "pyzbar>=0.1.9",
 ]

@@ -1,0 +1,502 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  ScrollView,
+  StyleSheet,
+} from 'react-native';
+import { styles } from '../../styles/theme';
+import { ConnectionStatus } from '../../types';
+
+/**
+ * Guide Mode tab
+ * --------------
+ * Controls Gigi's camera guide mode (gigi.guide on the robot):
+ *  - camera guidance with spoken directions + a pat when the person arrives
+ *  - indoor + outdoor vision (stop signs, vehicles, stairs, doors ...)
+ *  - robot <-> person conversation (typed here or spoken to the robot)
+ *  - alert motor feedback for emergency / alert / decision-taking phases
+ * Everything travels over the existing Bluetooth / Wi-Fi link using the
+ * daemon commands guide_status, guide_config and guide_control.
+ */
+
+export interface GuideTranscriptEntry {
+  who: 'robot' | 'person' | 'system';
+  text: string;
+  t: number;
+}
+
+export interface GuideViewProps {
+  connectionStatus: ConnectionStatus;
+  isRobotCalibrated: boolean | null;
+  isGuideRunning: boolean;
+  guideStatus: any;
+  guideConfig: any;
+  guideModelInfo: { model: string | null; present: boolean } | null;
+  guideTranscript: GuideTranscriptEntry[];
+  guideEvents: any[];
+  onStartGuide: () => void;
+  onStopGuide: () => void;
+  onRefresh: () => void;
+  onControl: (action: string, extra?: Record<string, any>) => void;
+  onSaveConfig: (config: Record<string, any>) => void;
+  onCalibrate: () => void;
+}
+
+const QUICK_TARGETS = ['door', 'exit', 'chair', 'stairs', 'table', 'elevator', 'toilet', 'kitchen', 'classroom'];
+const PATTERNS: { key: string; label: string; color: string; meaning: string }[] = [
+  { key: 'emergency', label: '🚨 Emergency', color: '#E5384F', meaning: '3 long strong buzzes – stop now' },
+  { key: 'alert', label: '⚠️ Alert', color: '#F08C00', meaning: '3 short buzzes – hazard nearby' },
+  { key: 'decision', label: '❓ Decision', color: '#5E43F3', meaning: '2 quick taps – please decide' },
+  { key: 'confirm', label: '✔️ Confirm', color: '#1F9D6B', meaning: '1 medium buzz – decision accepted' },
+  { key: 'arrived', label: '🏁 Arrived', color: '#0E8BD8', meaning: '1 short buzz + pat – you are there' },
+];
+
+const STATE_META: Record<string, { label: string; color: string; icon: string }> = {
+  conversation: { label: 'Conversation', color: '#5E43F3', icon: '💬' },
+  guiding: { label: 'Guiding', color: '#0E8BD8', icon: '🧭' },
+  decision: { label: 'Decision', color: '#B04BE0', icon: '❓' },
+  arrived: { label: 'Arrived', color: '#1F9D6B', icon: '🏁' },
+  paused: { label: 'Paused', color: '#7A7790', icon: '⏸️' },
+  help: { label: 'HELP', color: '#E5384F', icon: '🚨' },
+  stopped: { label: 'Stopped', color: '#7A7790', icon: '⏹️' },
+};
+
+const directionIcon = (dir?: string, phase?: string) => {
+  if (phase === 'arrived') return '✅';
+  if (phase === 'searching') return '🔍';
+  if (phase === 'lost') return '❔';
+  switch (dir) {
+    case 'left': return '⬅️';
+    case 'slightly left': return '↖️';
+    case 'straight': return '⬆️';
+    case 'slightly right': return '↗️';
+    case 'right': return '➡️';
+    default: return '🧭';
+  }
+};
+
+const severityColor = (sev?: string) =>
+  sev === 'emergency' ? '#E5384F' : sev === 'alert' ? '#F08C00' : '#0E8BD8';
+
+export const GuideView: React.FC<GuideViewProps> = ({
+  connectionStatus,
+  isRobotCalibrated,
+  isGuideRunning,
+  guideStatus,
+  guideConfig,
+  guideModelInfo,
+  guideTranscript,
+  guideEvents,
+  onStartGuide,
+  onStopGuide,
+  onRefresh,
+  onControl,
+  onSaveConfig,
+  onCalibrate,
+}) => {
+  const connected = connectionStatus === 'connected';
+  const [targetText, setTargetText] = useState('');
+  const [talkText, setTalkText] = useState('');
+  const [draft, setDraft] = useState<Record<string, any>>({});
+  const [showRequirements, setShowRequirements] = useState(!connected);
+
+  useEffect(() => {
+    if (guideConfig) {
+      setDraft({
+        target: guideConfig.target ?? '',
+        camera_facing: guideConfig.camera_facing ?? 'forward',
+        arrival_area: String(guideConfig.arrival_area ?? 0.16),
+        center_tolerance: String(guideConfig.center_tolerance ?? 0.15),
+        hazards_enabled: guideConfig.hazards_enabled ?? true,
+        use_llm: guideConfig.use_llm ?? false,
+        pat_motor: guideConfig.pat_motor ?? 'right_elbow',
+        alert_type: guideConfig.alert_motor?.type ?? 'l298n',
+        speak_interval: String(guideConfig.speak_interval ?? 3),
+      });
+    }
+  }, [guideConfig]);
+
+  const state: string = (guideStatus && guideStatus.state) || (isGuideRunning ? 'conversation' : 'stopped');
+  const meta = STATE_META[state] || STATE_META.stopped;
+  const guidance = guideStatus?.guidance;
+  const hazard = guideStatus?.hazard;
+  const decision = guideStatus?.decision;
+  const detections: any[] = guideStatus?.detections || [];
+  const detector = guideStatus?.detector || {};
+  const feedback = guideStatus?.feedback || {};
+  const areaPct = Math.min(100, Math.round(((guidance?.area || 0) / Math.max(0.01, Number(guideConfig?.arrival_area || 0.16))) * 100));
+
+  const recentEvents = useMemo(
+    () => guideEvents.filter((e) => !['status', 'said', 'heard', 'listening'].includes(e.event)).slice(-8).reverse(),
+    [guideEvents]
+  );
+
+  const disabled = !connected;
+  const sendTarget = (t: string) => {
+    const target = t.trim();
+    if (!target) return;
+    if (!isGuideRunning) {
+      onSaveConfig({ target });
+      onStartGuide();
+    } else {
+      onControl('set_target', { target });
+    }
+    setTargetText('');
+  };
+
+  const saveSettings = () => {
+    onSaveConfig({
+      target: draft.target || '',
+      camera_facing: draft.camera_facing,
+      arrival_area: parseFloat(draft.arrival_area) || 0.16,
+      center_tolerance: parseFloat(draft.center_tolerance) || 0.15,
+      hazards_enabled: !!draft.hazards_enabled,
+      use_llm: !!draft.use_llm,
+      pat_motor: draft.pat_motor,
+      speak_interval: parseFloat(draft.speak_interval) || 3,
+      alert_motor: { type: draft.alert_type },
+    });
+  };
+
+  const Btn = ({ label, onPress, color = '#5E43F3', off = false, flex = false }: any) => (
+    <TouchableOpacity
+      style={[g.btn, { backgroundColor: color }, flex && { flex: 1 }, (off || disabled) && g.btnOff]}
+      onPress={onPress}
+      disabled={off || disabled}
+      activeOpacity={0.85}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+    >
+      <Text style={g.btnText}>{label}</Text>
+    </TouchableOpacity>
+  );
+
+  const Toggle = ({ value, onChange, labels }: { value: any; onChange: (v: any) => void; labels: [any, string][] }) => (
+    <View style={g.toggleRow}>
+      {labels.map(([v, l]) => (
+        <TouchableOpacity key={String(v)} style={[g.toggle, value === v && g.toggleOn]} onPress={() => onChange(v)}>
+          <Text style={[g.toggleText, value === v && g.toggleTextOn]}>{l}</Text>
+        </TouchableOpacity>
+      ))}
+    </View>
+  );
+
+  return (
+    <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      {/* ---------------- Status & start/stop ---------------- */}
+      <View style={styles.card}>
+        <View style={[styles.cardHeaderAccent, { backgroundColor: meta.color }]} />
+        <Text accessibilityRole="header" aria-level={2} style={styles.cardSectionTitle}>
+          🧭 Guide Mode – camera guidance, pat & alert motor
+        </Text>
+        <View style={g.rowWrap}>
+          <View style={[g.pill, { borderColor: meta.color }]}>
+            <Text style={[g.pillText, { color: meta.color }]}>{meta.icon} {isGuideRunning ? meta.label : 'Not running'}</Text>
+          </View>
+          {!!guideStatus?.target && (
+            <View style={[g.pill, { borderColor: '#0E8BD8' }]}>
+              <Text style={[g.pillText, { color: '#0E8BD8' }]}>🎯 {guideStatus.target}</Text>
+            </View>
+          )}
+          <View style={[g.pill, { borderColor: '#A3A0BA' }]}>
+            <Text style={[g.pillText, { color: '#48446B' }]}>
+              👁️ {detector.backend || (guideModelInfo?.present ? 'model ready' : 'markers only')}
+              {guideStatus?.fps ? ` · ${guideStatus.fps} fps` : ''}
+            </Text>
+          </View>
+          <View style={[g.pill, { borderColor: '#A3A0BA' }]}>
+            <Text style={[g.pillText, { color: '#48446B' }]}>📳 {feedback.alert_driver || guideConfig?.alert_motor?.type || '—'}</Text>
+          </View>
+        </View>
+
+        {!connected && (
+          <Text style={g.note}>Connect to Gigi in the “Chat & Manual Control” tab first (Bluetooth or Wi-Fi). You can still read the requirements below.</Text>
+        )}
+        {connected && isRobotCalibrated === false && (
+          <TouchableOpacity onPress={onCalibrate}>
+            <Text style={[g.note, { color: '#E5384F' }]}>⚠️ Motors are uncalibrated – the pat (arm servo) is locked. Tap to calibrate.</Text>
+          </TouchableOpacity>
+        )}
+        {connected && guideModelInfo && !guideModelInfo.present && (
+          <Text style={g.note}>ℹ️ No detector model on the robot yet – guide mode will use ArUco place markers only. See “Requirements” to install the vision model.</Text>
+        )}
+
+        <View style={g.row}>
+          {isGuideRunning ? (
+            <Btn label="⏹ STOP GUIDE MODE" color="#E5384F" onPress={onStopGuide} flex />
+          ) : (
+            <Btn label="▶ START GUIDE MODE" color="#1F9D6B" onPress={onStartGuide} flex />
+          )}
+          <Btn label="↻ Refresh" color="#48446B" onPress={onRefresh} />
+        </View>
+      </View>
+
+      {/* ---------------- Destination ---------------- */}
+      <View style={styles.card}>
+        <View style={[styles.cardHeaderAccent, { backgroundColor: '#0E8BD8' }]} />
+        <Text style={styles.cardSectionTitle}>🎯 Where should Gigi guide?</Text>
+        <View style={styles.exampleRow}>
+          {QUICK_TARGETS.concat((guideStatus?.places || []).filter((p: string) => !QUICK_TARGETS.includes(p))).map((t) => (
+            <TouchableOpacity key={t} style={styles.exampleChip} onPress={() => sendTarget(t)} disabled={disabled}>
+              <Text style={styles.exampleChipText}>{t}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+        <View style={g.row}>
+          <TextInput
+            style={[styles.input, { flex: 1, marginBottom: 0 }]}
+            value={targetText}
+            onChangeText={setTargetText}
+            placeholder="door, chair, marker 3, kitchen…"
+            placeholderTextColor="#8A86A8"
+            onSubmitEditing={() => sendTarget(targetText)}
+          />
+          <Btn label="Guide me" onPress={() => sendTarget(targetText)} />
+        </View>
+      </View>
+
+      {/* ---------------- Live guidance ---------------- */}
+      <View style={styles.card}>
+        <View style={[styles.cardHeaderAccent, { backgroundColor: '#5E43F3' }]} />
+        <Text style={styles.cardSectionTitle}>📡 Live guidance</Text>
+        <View style={g.guideBox}>
+          <Text style={g.arrow}>{directionIcon(guidance?.direction, guidance?.phase)}</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={g.guideMsg}>{guidance?.message || (isGuideRunning ? 'Waiting for a destination…' : 'Guide mode is not running.')}</Text>
+            <Text style={g.small}>
+              {guidance?.direction ? `Direction: ${guidance.direction}` : ''}
+              {guidance?.distance ? `   ·   Distance: ${guidance.distance}` : ''}
+            </Text>
+            <View style={g.barTrack}>
+              <View style={[g.barFill, { width: `${areaPct}%`, backgroundColor: areaPct >= 100 ? '#1F9D6B' : '#0E8BD8' }]} />
+            </View>
+            <Text style={g.small}>Closeness to target: {areaPct}% (100% = arrived → pat)</Text>
+          </View>
+        </View>
+
+        {hazard && (
+          <View style={[g.hazard, { borderColor: severityColor(hazard.severity), backgroundColor: severityColor(hazard.severity) + '18' }]}>
+            <Text style={[g.hazardTitle, { color: severityColor(hazard.severity) }]}>
+              {hazard.severity === 'emergency' ? '🚨 EMERGENCY' : hazard.severity === 'alert' ? '⚠️ ALERT' : 'ℹ️ INFO'} · {hazard.label} ({hazard.side})
+            </Text>
+            <Text style={g.hazardMsg}>{hazard.message}</Text>
+          </View>
+        )}
+
+        {(state === 'decision' || decision) && (
+          <View style={[g.hazard, { borderColor: '#B04BE0', backgroundColor: '#B04BE018' }]}>
+            <Text style={[g.hazardTitle, { color: '#B04BE0' }]}>❓ Decision needed</Text>
+            <Text style={g.hazardMsg}>{decision || 'Gigi is asking the person to decide.'}</Text>
+            <View style={g.row}>
+              <Btn label="✔ YES / continue" color="#1F9D6B" onPress={() => onControl('decision', { answer: 'yes' })} flex />
+              <Btn label="✋ NO / wait" color="#E5384F" onPress={() => onControl('decision', { answer: 'no' })} flex />
+            </View>
+          </View>
+        )}
+
+        <View style={g.rowWrap}>
+          <Btn label="👀 What do you see?" color="#48446B" onPress={() => onControl('describe')} off={!isGuideRunning} />
+          <Btn label="⏸ Pause" color="#7A7790" onPress={() => onControl('pause')} off={!isGuideRunning} />
+          <Btn label="▶ Resume" color="#0E8BD8" onPress={() => onControl('resume')} off={!isGuideRunning} />
+          <Btn label="🚨 HELP" color="#E5384F" onPress={() => onControl('help')} off={!isGuideRunning} />
+        </View>
+
+        {detections.length > 0 && (
+          <View style={{ marginTop: 10 }}>
+            <Text style={styles.inputLabel}>Camera sees ({detections.length})</Text>
+            {detections.slice(0, 8).map((d: any, i: number) => (
+              <Text key={i} style={g.det}>
+                {d.source === 'aruco' ? '🔳' : '▫️'} {d.label} · {Math.round((d.confidence || 0) * 100)}% ·{' '}
+                {d.offset < -0.35 ? 'left' : d.offset > 0.35 ? 'right' : 'ahead'} · size {(d.area * 100).toFixed(1)}%
+              </Text>
+            ))}
+          </View>
+        )}
+      </View>
+
+      {/* ---------------- Conversation ---------------- */}
+      <View style={styles.card}>
+        <View style={[styles.cardHeaderAccent, { backgroundColor: '#B04BE0' }]} />
+        <Text style={styles.cardSectionTitle}>💬 Conversation (robot ↔ person)</Text>
+        <Text style={g.small}>The person can talk to Gigi out loud. You can also type what they say here (useful for testing or when it is noisy).</Text>
+        <View style={g.chat}>
+          {guideTranscript.length === 0 ? (
+            <Text style={g.small}>No conversation yet. Try: “take me to the door”, “what do you see?”, “stop”, “help”.</Text>
+          ) : (
+            guideTranscript.slice(-14).map((m, i) => (
+              <View key={i} style={[g.bubble, m.who === 'robot' ? g.bubbleRobot : m.who === 'person' ? g.bubblePerson : g.bubbleSys]}>
+                <Text style={[g.bubbleText, m.who === 'person' && { color: '#FFFFFF' }]}>
+                  {m.who === 'robot' ? '🤖 ' : m.who === 'person' ? '🧑 ' : '• '}
+                  {m.text}
+                </Text>
+              </View>
+            ))
+          )}
+        </View>
+        <View style={g.row}>
+          <TextInput
+            style={[styles.input, { flex: 1, marginBottom: 0 }]}
+            value={talkText}
+            onChangeText={setTalkText}
+            placeholder="Say something to Gigi as the person…"
+            placeholderTextColor="#8A86A8"
+            onSubmitEditing={() => { if (talkText.trim()) { onControl('text', { text: talkText.trim() }); setTalkText(''); } }}
+          />
+          <Btn label="Send" off={!isGuideRunning || !talkText.trim()} onPress={() => { onControl('text', { text: talkText.trim() }); setTalkText(''); }} />
+        </View>
+        <View style={g.row}>
+          <TextInput
+            style={[styles.input, { flex: 1, marginBottom: 0 }]}
+            value={draft._say || ''}
+            onChangeText={(v) => setDraft((p) => ({ ...p, _say: v }))}
+            placeholder="Make Gigi say… (operator)"
+            placeholderTextColor="#8A86A8"
+          />
+          <Btn label="Speak" color="#48446B" off={!isGuideRunning || !(draft._say || '').trim()} onPress={() => { onControl('say', { text: draft._say }); setDraft((p) => ({ ...p, _say: '' })); }} />
+        </View>
+      </View>
+
+      {/* ---------------- Feedback motors ---------------- */}
+      <View style={styles.card}>
+        <View style={[styles.cardHeaderAccent, { backgroundColor: '#F08C00' }]} />
+        <Text style={styles.cardSectionTitle}>📳 Feedback motors</Text>
+        <Text style={g.small}>
+          The pat uses the calibrated arm servo ({guideConfig?.pat_motor || 'right_elbow'}). The second “alert motor” (L298N vibration/DC motor by default) signals emergency, alert and decision phases.
+          Tests work while guide mode runs or when the robot is idle.
+        </Text>
+        <View style={g.rowWrap}>
+          <Btn label="🤚 Test pat" color="#1F9D6B" onPress={() => onControl('pat')} off={isRobotCalibrated === false} />
+          {PATTERNS.map((p) => (
+            <Btn key={p.key} label={p.label} color={p.color} onPress={() => onControl('cue', { pattern: p.key })} />
+          ))}
+        </View>
+        {PATTERNS.map((p) => (
+          <Text key={p.key} style={g.small}>• <Text style={{ color: p.color, fontWeight: '700' }}>{p.key}</Text>: {p.meaning}</Text>
+        ))}
+      </View>
+
+      {/* ---------------- Settings ---------------- */}
+      <View style={styles.card}>
+        <View style={[styles.cardHeaderAccent, { backgroundColor: '#48446B' }]} />
+        <Text style={styles.cardSectionTitle}>⚙️ Guide settings (saved on the robot)</Text>
+        <Text style={styles.inputLabel}>Camera points…</Text>
+        <Toggle value={draft.camera_facing} onChange={(v) => setDraft((p) => ({ ...p, camera_facing: v }))}
+          labels={[['forward', 'Forward (where the person walks)'], ['user', 'At the person (mirror)']]} />
+        <Text style={styles.inputLabel}>Pat arm</Text>
+        <Toggle value={draft.pat_motor} onChange={(v) => setDraft((p) => ({ ...p, pat_motor: v }))}
+          labels={[['right_elbow', 'Right arm'], ['left_elbow', 'Left arm']]} />
+        <Text style={styles.inputLabel}>Alert motor driver</Text>
+        <Toggle value={draft.alert_type} onChange={(v) => setDraft((p) => ({ ...p, alert_type: v }))}
+          labels={[['l298n', 'L298N DC/vibration'], ['servo', 'Spare servo ch.'], ['none', 'None (sim)']]} />
+        <Text style={styles.inputLabel}>Hazard warnings (stop signs, vehicles, stairs…)</Text>
+        <Toggle value={draft.hazards_enabled} onChange={(v) => setDraft((p) => ({ ...p, hazards_enabled: v }))} labels={[[true, 'On'], [false, 'Off']]} />
+        <Text style={styles.inputLabel}>Free-form chat with LLM (needs Ollama/OpenAI on robot)</Text>
+        <Toggle value={draft.use_llm} onChange={(v) => setDraft((p) => ({ ...p, use_llm: v }))} labels={[[false, 'Off (offline)'], [true, 'On']]} />
+        <View style={g.row}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.inputLabel}>Arrival size (0.05–0.5)</Text>
+            <TextInput style={styles.input} value={draft.arrival_area} onChangeText={(v) => setDraft((p) => ({ ...p, arrival_area: v }))} keyboardType="decimal-pad" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.inputLabel}>“Straight” tolerance</Text>
+            <TextInput style={styles.input} value={draft.center_tolerance} onChangeText={(v) => setDraft((p) => ({ ...p, center_tolerance: v }))} keyboardType="decimal-pad" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.inputLabel}>Repeat every (s)</Text>
+            <TextInput style={styles.input} value={draft.speak_interval} onChangeText={(v) => setDraft((p) => ({ ...p, speak_interval: v }))} keyboardType="decimal-pad" />
+          </View>
+        </View>
+        <Text style={styles.inputLabel}>Default destination at start (empty = Gigi asks)</Text>
+        <TextInput style={styles.input} value={draft.target} onChangeText={(v) => setDraft((p) => ({ ...p, target: v }))} placeholder="(ask the person)" placeholderTextColor="#8A86A8" />
+        <Btn label="💾 SAVE SETTINGS TO GIGI" onPress={saveSettings} />
+      </View>
+
+      {/* ---------------- Event log ---------------- */}
+      {recentEvents.length > 0 && (
+        <View style={styles.card}>
+          <View style={[styles.cardHeaderAccent, { backgroundColor: '#A3A0BA' }]} />
+          <Text style={styles.cardSectionTitle}>🗒 Recent guide events</Text>
+          {recentEvents.map((e, i) => (
+            <Text key={i} style={g.det}>
+              {new Date((e.t || 0) * 1000).toLocaleTimeString()} · {e.event}
+              {e.state ? ` → ${e.state}` : ''}{e.label ? ` · ${e.label}` : ''}{e.severity ? ` (${e.severity})` : ''}
+              {e.detail ? ` · ${e.detail}` : ''}{e.answer ? ` · answer: ${e.answer}` : ''}
+            </Text>
+          ))}
+        </View>
+      )}
+
+      {/* ---------------- Features & requirements ---------------- */}
+      <View style={styles.card}>
+        <View style={[styles.cardHeaderAccent, { backgroundColor: '#1F9D6B' }]} />
+        <TouchableOpacity onPress={() => setShowRequirements((v) => !v)}>
+          <Text style={styles.cardSectionTitle}>📋 New features & requirements {showRequirements ? '▾' : '▸'}</Text>
+        </TouchableOpacity>
+        {showRequirements && (
+          <View>
+            <Text style={g.h}>What’s new</Text>
+            <Text style={g.li}>• Camera guidance: Gigi finds the destination in the camera and says “turn left / slightly right / straight ahead / almost there”.</Text>
+            <Text style={g.li}>• Pat on arrival: when the target is centred and close for a few frames, Gigi pats the person with its arm and says “You have reached the …”.</Text>
+            <Text style={g.li}>• Indoor + outdoor vision: YOLO11 (COCO: stop sign, traffic light, car, bus, bicycle, person, chair, bench, toilet…) or the fine-tuned guide model (door, stairs, elevator, exit sign, crosswalk, curb, pole, trash can…). Runs on the RK3588 NPU when an .rknn model is installed.</Text>
+            <Text style={g.li}>• Exact locations: printable ArUco markers mapped to place names (kitchen = marker 1, classroom = marker 2…).</Text>
+            <Text style={g.li}>• Conversation: “take me to the door”, “where is the exit”, “what do you see”, “stop”, “continue”, “help”, “goodbye”. Optional LLM small talk.</Text>
+            <Text style={g.li}>• Feedback motor: a second motor buzzes distinct patterns for emergency (vehicle/stairs in path), alert (stop sign, bike, dog) and decision-taking (“Stop sign – wait or continue?” answered by voice or here).</Text>
+
+            <Text style={g.h}>Hardware requirements</Text>
+            <Text style={g.li}>• Gigi (Orange Pi 5 Pro) with calibrated arm servos (pat uses right_elbow + right_shoulder by default).</Text>
+            <Text style={g.li}>• USB camera facing where the person walks (or set “At the person” above).</Text>
+            <Text style={g.li}>• Alert motor: 3–6 V vibration/DC motor + L298N. IN1 → GPIO4_B2 (line 10), IN2 → GPIO4_B3 (line 11), ENA → GPIO4_C0 (line 16) on /dev/gpiochip4, remove the ENA jumper, common ground, separate motor supply. Or use a spare PCA9685 channel (15) with a small servo.</Text>
+            <Text style={g.li}>• Speaker + microphone (already on Gigi) for the conversation.</Text>
+
+            <Text style={g.h}>Software requirements</Text>
+            <Text style={g.li}>• Updated Gigi code with gigi/guide and activities/guide_mode (Bluetooth settings unchanged).</Text>
+            <Text style={g.li}>• Vision model in ~/Code/gigi/Resources: guide_vision.onnx (+ .labels.json) or yolo11n.onnx; optional guide_vision.rknn for the NPU. Build with tools/train_guide_vision.py.</Text>
+            <Text style={g.li}>• libgpiod tools (gpioset) for the L298N alert motor: sudo apt install gpiod.</Text>
+            <Text style={g.li}>• OpenCV with the aruco module (opencv-python ≥ 4.8) and onnxruntime (recommended).</Text>
+
+            <Text style={g.h}>Safety</Text>
+            <Text style={g.li}>• Guide mode is an assistive prototype – always test with a sighted helper nearby. It does not replace a cane, guide dog or traffic judgement.</Text>
+            <Text style={g.li}>• Emergency cues fire on the motor immediately, even while Gigi is talking.</Text>
+          </View>
+        )}
+      </View>
+    </ScrollView>
+  );
+};
+
+const g = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 } as any,
+  rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 } as any,
+  pill: { borderWidth: 1.5, borderRadius: 20, paddingHorizontal: 10, paddingVertical: 5, backgroundColor: '#FFFFFF' },
+  pillText: { fontSize: 12, fontWeight: '700' },
+  note: { fontSize: 13, color: '#48446B', marginTop: 10, lineHeight: 19 },
+  btn: { paddingHorizontal: 14, paddingVertical: 11, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  btnOff: { opacity: 0.4 },
+  btnText: { color: '#FFFFFF', fontWeight: '800', fontSize: 13, letterSpacing: 0.3 },
+  guideBox: { flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: '#F3F1FF', borderRadius: 14, padding: 14 } as any,
+  arrow: { fontSize: 54 },
+  guideMsg: { fontSize: 17, fontWeight: '700', color: '#2A2738', lineHeight: 23 },
+  small: { fontSize: 12, color: '#6B6788', marginTop: 4, lineHeight: 17 },
+  barTrack: { height: 8, backgroundColor: '#E2DFF0', borderRadius: 4, marginTop: 8, overflow: 'hidden' },
+  barFill: { height: 8, borderRadius: 4 },
+  hazard: { borderWidth: 2, borderRadius: 12, padding: 12, marginTop: 12 },
+  hazardTitle: { fontWeight: '800', fontSize: 14 },
+  hazardMsg: { fontSize: 15, color: '#2A2738', marginTop: 4 },
+  det: { fontSize: 12, color: '#48446B', marginTop: 3, fontFamily: 'monospace' },
+  chat: { backgroundColor: '#F9F8FD', borderRadius: 12, padding: 10, marginTop: 8, minHeight: 80 },
+  bubble: { borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8, marginVertical: 3, maxWidth: '88%' },
+  bubbleRobot: { backgroundColor: '#ECE8FF', alignSelf: 'flex-start' },
+  bubblePerson: { backgroundColor: '#5E43F3', alignSelf: 'flex-end' },
+  bubbleSys: { backgroundColor: 'transparent', alignSelf: 'center' },
+  bubbleText: { fontSize: 14, color: '#2A2738' },
+  toggleRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 } as any,
+  toggle: { borderWidth: 1.5, borderColor: '#D5D1EA', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7, backgroundColor: '#FFFFFF' },
+  toggleOn: { borderColor: '#5E43F3', backgroundColor: '#ECE8FF' },
+  toggleText: { fontSize: 12, color: '#48446B', fontWeight: '600' },
+  toggleTextOn: { color: '#5E43F3', fontWeight: '800' },
+  h: { fontSize: 15, fontWeight: '800', color: '#2A2738', marginTop: 12, marginBottom: 4 },
+  li: { fontSize: 13, color: '#48446B', lineHeight: 19, marginTop: 3 },
+});

@@ -148,6 +148,7 @@ gigi/
 - **`mastermind/`**: Color and number logic codebreaker game with automated deduction solvers.
 - **`story_game/`**: Vision-based interactive scavenger and story game where children present real-world objects to the camera.
 - **`math_quest/`**: Mental arithmetic challenge with spoken question generation and speech-parsed numeric answers.
+- **`guide_mode/`** *(new)*: Camera guide mode — indoor + outdoor vision (stop signs, vehicles, stairs, doors, ArUco place markers), spoken turn-by-turn directions, a **pat** on arrival, a second **alert motor** for emergency / alert / decision phases, and robot–person conversation. Logic lives in `src/gigi/guide/`; controlled from the app's **🧭 Guide Mode** tab (`webapp/`). See [`docs/GUIDE_MODE.md`](docs/GUIDE_MODE.md) for wiring, model setup and run steps.
 - **`alive_mode/`**: Autonomous social presence behavior with natural gaze shifts, blinking, face tracking, and subtle breathing gestures.
 - **`scripted/`**: Directed graph activity engine (`ScriptGraph`) running reproducible lessons (`Ferris Wheel`, `Bilingual Lego`, `Halloween`).
 
