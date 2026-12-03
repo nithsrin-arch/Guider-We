@@ -493,7 +493,13 @@ class TestHeadsetCameraRoute(unittest.TestCase):
             self.assertIn("ExecStart=/usr/bin/bluealsa -p a2dp-source -p hfp-ag -p hsp-ag", unit)
             self.assertIn("WantedBy=bluetooth.target", unit)
             self.assertFalse((root / "etc/systemd/system/bluealsa.service.d").exists())
-            self.assertIn(["systemctl", "restart", "bluealsa"], ran)
+            self.assertIn(["systemctl", "start", "bluealsa"], ran)
+            # D-Bus name conflict fix: stop every copy, reload (not restart) D-Bus.
+            self.assertIn(["pkill", "-x", "bluealsa"], ran)
+            self.assertIn(["systemctl", "reload", "dbus"], ran)
+            self.assertNotIn(["systemctl", "restart", "dbus"], ran)
+            policy = (root / "etc/dbus-1/system.d/guider-bluealsa.conf").read_text()
+            self.assertIn('<allow own_prefix="org.bluealsa"/>', policy)
             # Packaged unit present -> only a drop-in.
             (root / "usr/lib/systemd/system").mkdir(parents=True)
             (root / "usr/lib/systemd/system/bluealsa.service").write_text("[Unit]\n")
@@ -629,6 +635,83 @@ class TestHeadsetCameraRoute(unittest.TestCase):
         finally:
             daemon.send_to_active_client = original
             del os.environ["GIGI_HEADSET_DIR"]
+
+
+class TestBinocularEyes(unittest.TestCase):
+    def setUp(self):
+        import runpy
+        self.mod = runpy.run_path(str(PROJECT_ROOT / "src/gigi/expression/binocular_eyes.py"))
+
+    def test_gaze_moves_smoothly_and_blinks(self):
+        eyes = self.mod["BinocularEyes"](smoothing=0.5)
+        eyes.look(2.0, -3.0)                       # clamped
+        self.assertEqual(eyes.target, (1.0, -1.0))
+        eyes.step(now=0.0)
+        self.assertAlmostEqual(eyes.current[0], 0.5)
+        for _ in range(12):
+            eyes.step(now=0.1)
+        self.assertGreater(eyes.current[0], 0.99)
+        eyes.blink(duration=10)
+        eyes.step(now=__import__("time").time())
+        self.assertLess(eyes.openness, 1.0)       # lids closing
+        eyes._blink_until = 0
+        for _ in range(5):
+            eyes.step(now=__import__("time").time())
+        self.assertEqual(eyes.openness, 1.0)      # open again
+
+    def test_draws_only_in_the_eye_area(self):
+        img = np.full((800, 480, 3), (0, 240, 255), dtype=np.uint8)
+        img[500:700, 150:330] = (20, 20, 20)     # "mouth"
+        before = img.copy()
+        eyes = self.mod["BinocularEyes"]()
+        eyes.current = (0.7, 0.0)
+        eyes.draw_cv(img)
+        band = int(800 * self.mod["EYE_BAND"])
+        self.assertTrue((img[band + 2:] == before[band + 2:]).all())   # mouth/nose untouched
+        self.assertFalse((img[:band] == before[:band]).all())          # eyes drawn
+        g = eyes.geometry(480, 800)
+        cx, cy = g["centers"][0]
+        self.assertGreater(int(img[cy, cx - int(g["r"] * 0.75)].sum()), 600)   # white of the eye (looking right)
+        self.assertLess(int(img[cy, cx + int(g["pupil_offset"][0])].sum()), 120)  # dark pupil moved right
+
+    def test_attach_requests_redraws_and_detach(self):
+        class Face:
+            IMAGE_OPTION = "cv"
+            face_update_counter = 0
+
+        face = Face()
+        eyes = self.mod["BinocularEyes"](fps=50).attach(face)
+        self.assertIs(face.binocular_eyes, eyes)
+        eyes.look(1.0, 0.0)
+        __import__("time").sleep(0.3)
+        self.assertGreater(face.face_update_counter, 0)
+        eyes.detach()
+        self.assertIsNone(face.binocular_eyes)
+
+    def test_gaze_direction_rule(self):
+        from gigi.guide.navigator import gaze_from_offset as g
+        self.assertEqual(g(0.5, 0.1, "user"), (0.5, 0.1))
+        self.assertEqual(g(0.5, 0.1, "forward"), (-0.5, 0.1))
+        self.assertEqual(g(0.5, 0.0, "forward", flip=True), (0.5, 0.0))
+
+    def test_face_display_draws_the_eyes(self):
+        src = (PROJECT_ROOT / "src/gigi/expression/face_display.py").read_text()
+        self.assertIn("eyes.draw_cv(image_resized)", src)
+        self.assertIn("eyes.draw_pygame(image_resized)", src)
+
+    def test_guide_mode_looks_at_the_target_first(self):
+        looks = []
+        session, sio = make_session([[]])
+        sio.look_at = lambda x, y=0.0: looks.append((round(x, 2), round(y, 2)))
+        session.start()
+        session.start_target("door")
+        dets = [det("car", 0.9, 0.5, 0.4, 0.4), det("door", 0.2, 0.5, 0.1, 0.2)]
+        session._update_gaze(dets)
+        self.assertEqual(looks[-1][0], round(-det("door", 0.2, 0.5, 0.1, 0.2).center_offset, 2))  # forward camera
+        session.navigator = None
+        session._update_gaze([det("person", 0.8, 0.5, 0.2, 0.5), det("car", 0.1, 0.5, 0.2, 0.2)])
+        self.assertEqual(looks[-1][0], round(-det("car", 0.1, 0.5, 0.2, 0.2).center_offset, 2))   # hazard before person
+        session.shutdown()
 
 
 class TestDialogue(unittest.TestCase):

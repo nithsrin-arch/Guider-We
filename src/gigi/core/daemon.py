@@ -1941,6 +1941,8 @@ def handle_headset_command(command: str, msg: dict[str, Any] | None) -> None:
             enabled=msg.get("enabled") if isinstance(msg.get("enabled"), bool) else None,
             volume=msg.get("volume") if isinstance(msg.get("volume"), (int, float)) else None,
         ))
+    elif command == "headset_repair":
+        threading.Thread(target=lambda: _reply("headset_result", headset.ensure_service()), daemon=True).start()
     elif command == "headset_test":
         threading.Thread(target=lambda: _reply("headset_result", headset.test_sound()), daemon=True).start()
     elif command == "headset_disconnect":
@@ -3283,7 +3285,7 @@ def process_command_line(line: str) -> None:
             })
 
     elif command in ("headset_status", "headset_scan", "headset_connect", "headset_set", "headset_disconnect",
-                     "headset_test"):
+                     "headset_test", "headset_repair"):
         try:
             handle_headset_command(command, msg if isinstance(msg, dict) else None)
         except Exception as e:

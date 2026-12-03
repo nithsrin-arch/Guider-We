@@ -101,6 +101,10 @@ class GuideConfig:
     lost_frames: int = 15                # frames without target before "I lost it"
     speak_interval: float = 3.0          # seconds between repeated directions
 
+    # --- Face ---------------------------------------------------------------
+    eyes_enabled: bool = True            # binocular eyes on the face screen that look at what the camera sees
+    eyes_flip: bool = False              # invert left/right if the eyes look the wrong way on your robot
+
     # --- Hand feedback (right arm only; the left arm does the hello wave) ---
     pat_motor: str = "right_elbow"       # calibrated joint used for the pat (arrival) and tap (alerts)
     pat_count: int = 3

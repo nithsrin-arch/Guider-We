@@ -130,6 +130,15 @@ def bluealsa_unit_text(binary: str) -> str:
     )
 
 
+DBUS_POLICY = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy user="root"><allow own_prefix="org.bluealsa"/><allow send_destination="org.bluealsa"/></policy>
+  <policy group="audio"><allow send_destination="org.bluealsa"/></policy>
+</busconfig>
+"""
+
+
 def ensure_service() -> dict[str, Any]:
     """Make sure BlueALSA runs with the headset profiles (needs root).
 
@@ -153,16 +162,35 @@ def ensure_service() -> dict[str, Any]:
             shutil.rmtree(etc / "bluealsa.service.d", ignore_errors=True)
             etc.mkdir(parents=True, exist_ok=True)
             (etc / "bluealsa.service").write_text(bluealsa_unit_text(binary), encoding="utf-8")
+            # Our unit runs as root: allow root to own the org.bluealsa D-Bus name.
+            policy_dir = SYSTEMD_ROOT / "etc/dbus-1/system.d"
+            policy_dir.mkdir(parents=True, exist_ok=True)
+            (policy_dir / "guider-bluealsa.conf").write_text(DBUS_POLICY, encoding="utf-8")
     except OSError as exc:
         return {"ok": False, "message": f"Could not write the BlueALSA service: {exc}"}
+    # "Couldn't acquire D-Bus name: org.bluealsa": another copy holds the name,
+    # or D-Bus has not loaded the permission file. Stop every copy and reload
+    # (not restart) D-Bus so the Bluetooth link stays up.
+    _run(["systemctl", "stop", "bluealsa"], timeout=20)
+    _run(["pkill", "-x", "bluealsa"], timeout=10)
+    time.sleep(1.0)
+    code, _ = _run(["systemctl", "reload", "dbus"], timeout=20)
+    if code != 0:
+        _run(["dbus-send", "--system", "--type=method_call", "--dest=org.freedesktop.DBus", "/",
+              "org.freedesktop.DBus.ReloadConfig"], timeout=10)
     _run(["systemctl", "daemon-reload"], timeout=20)
     _run(["systemctl", "enable", "bluealsa"], timeout=20)
-    _run(["systemctl", "restart", "bluealsa"], timeout=20)
-    time.sleep(1.5)
+    _run(["systemctl", "reset-failed", "bluealsa"], timeout=10)
+    _run(["systemctl", "start", "bluealsa"], timeout=20)
+    time.sleep(2.0)
     if bluealsa_running():
         return {"ok": True, "message": "BlueALSA is running."}
-    _, log = _run(["journalctl", "-u", "bluealsa", "-n", "15", "--no-pager"], timeout=10)
-    return {"ok": False, "message": "BlueALSA did not start. " + log.strip()[-400:]}
+    _, log = _run(["journalctl", "-u", "bluealsa", "-n", "12", "--no-pager"], timeout=10)
+    _, others = _run(["pgrep", "-a", "bluealsa"], timeout=5)
+    _, owner = _run(["busctl", "--system", "status", "org.bluealsa"], timeout=5)
+    return {"ok": False, "message": "BlueALSA did not start. " + log.strip()[-400:]
+            + (f" | Other BlueALSA: {others.strip()[:150]}" if others.strip() else "")
+            + (f" | Name owner: {owner.strip()[:150]}" if owner.strip() and "not found" not in owner.lower() else "")}
 
 
 # --------------------------------------------------------------------------

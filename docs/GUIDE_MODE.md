@@ -313,6 +313,9 @@ The robot plays sound straight to ALSA, so Bluetooth audio goes through
    robot's microphone. *Also play on robot speaker* plays speech on both.
 4. **Start Guide Mode after connecting** so it listens through the AirPods
    microphone.
+   If BlueALSA does not start ("Couldn't acquire D-Bus name: org.bluealsa"),
+   press **🔧 Repair / start AirPods support**: it stops any other BlueALSA
+   copy, adds the D-Bus permission and reloads D-Bus (Bluetooth stays up).
 5. **Test and adjust** – **🔊 Play test sound** plays a short chime on the
    AirPods only; the **volume bar** (−/+) sets how loud robot speech is on the
    AirPods (software volume, saved on the robot, default 80 %).
@@ -328,6 +331,17 @@ AirPods microphone needs the robot's Bluetooth chip to route call audio over
 HCI; if *Talk & hear* connects but the robot hears nothing, use *Hear only*
 and the robot's microphone. The robot's Bluetooth link to your computer and
 the AirPods share one radio, so audio can occasionally stutter.
+
+## Binocular eyes on the face screen
+
+In Guide Mode the face shows **two eyes that look at what the camera sees**:
+the destination when it is in view, otherwise the nearest hazard (vehicle,
+stop sign, stairs …), then a person, then the biggest object; with nothing in
+view they drift gently. They blink on their own. The eyes are drawn over the
+eye area of the normal face (`src/gigi/expression/binocular_eyes.py`, hooked
+into `Face.display_face`), so the mouth and talking animation are unchanged.
+Settings: `eyes_enabled` (on), `eyes_flip` (swap left/right if they look the
+wrong way for how your camera is mounted).
 
 ## Live camera and route
 

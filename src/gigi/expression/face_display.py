@@ -567,6 +567,14 @@ class Face:
                 W, H = self.screen_size
                 image_resized = pygame.transform.scale(image_, self.screen_size)
 
+                # Guider-We binocular eyes (gigi.expression.binocular_eyes), if attached.
+                eyes = getattr(self, "binocular_eyes", None)
+                if eyes is not None and getattr(eyes, "enabled", False):
+                    try:
+                        eyes.draw_pygame(image_resized)
+                    except Exception as e:
+                        print(f"[Face] Warning: binocular eyes not drawn: {e}")
+
                 if self.feedback_state in self.feedback_icons:
                     icon = self.feedback_icons[self.feedback_state]
                     scale_h = int(H * 0.15)
@@ -676,6 +684,14 @@ class Face:
                 image_resized = cv2.resize(
                     image_, self.screen_size, interpolation=cv2.INTER_LINEAR
                 )
+
+                # Guider-We binocular eyes (gigi.expression.binocular_eyes), if attached.
+                eyes = getattr(self, "binocular_eyes", None)
+                if eyes is not None and getattr(eyes, "enabled", False):
+                    try:
+                        eyes.draw_cv(image_resized)
+                    except Exception as e:
+                        print(f"[Face] Warning: binocular eyes not drawn: {e}")
 
                 if self.feedback_state in self.feedback_icons:
                     icon = self.feedback_icons[self.feedback_state]

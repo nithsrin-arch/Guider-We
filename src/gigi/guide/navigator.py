@@ -408,3 +408,23 @@ def summarize_route(entries: Sequence[dict[str, Any]], end_t: float, target: str
         y += math.cos(math.radians(heading)) * dist
         points.append([round(x, 2), round(y, 2)])
     return {"target": target, "seconds": round(float(end_t), 1), "steps": steps, "points": points}
+
+
+# --------------------------------------------------------------------------
+# Where the face's binocular eyes should look
+# --------------------------------------------------------------------------
+
+def gaze_from_offset(offset: float, vertical: float = 0.0, camera_facing: str = "forward",
+                     flip: bool = False) -> tuple[float, float]:
+    """Camera position (-1..1, image right/down positive) -> pupil direction on screen.
+
+    When the camera faces the same way as the screen (``camera_facing="user"``,
+    as on the original robot), an object on the image's right is on the
+    robot's left, i.e. the viewer's right: pupils move right. When the camera
+    looks forward (away from the person reading the screen), it is reversed.
+    ``flip`` inverts the result for other mountings.
+    """
+    sign = 1.0 if str(camera_facing).lower() == "user" else -1.0
+    if flip:
+        sign = -sign
+    return (float(max(-1.0, min(1.0, sign * offset))), float(max(-1.0, min(1.0, vertical))))

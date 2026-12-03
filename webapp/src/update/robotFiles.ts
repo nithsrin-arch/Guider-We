@@ -22,6 +22,8 @@ import f14 from '../../../tools/train_guide_vision.py?raw';
 import f15 from '../../../src/gigi/expression/gesture_definitions.py?raw';
 import f16 from '../../../src/gigi/hardware/headset.py?raw';
 import f17 from '../../../src/gigi/expression/speech.py?raw';
+import f18 from '../../../src/gigi/expression/binocular_eyes.py?raw';
+import f19 from '../../../src/gigi/expression/face_display.py?raw';
 
 export interface RobotFile {
   path: string;
@@ -47,4 +49,6 @@ export const ROBOT_UPDATE_FILES: RobotFile[] = [
   { path: 'src/gigi/expression/gesture_definitions.py', content: f15 },
   { path: 'src/gigi/hardware/headset.py', content: f16 },
   { path: 'src/gigi/expression/speech.py', content: f17 },
+  { path: 'src/gigi/expression/binocular_eyes.py', content: f18 },
+  { path: 'src/gigi/expression/face_display.py', content: f19 },
 ];

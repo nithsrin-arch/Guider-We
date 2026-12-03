@@ -64,6 +64,7 @@ export interface GuideViewProps {
   onHeadsetDisconnect?: () => void;
   onHeadsetRefresh?: () => void;
   onHeadsetTest?: () => void;
+  onHeadsetRepair?: () => void;
 }
 
 /** 0-100 % volume control: − / tappable 10-step bar / +. */
@@ -190,6 +191,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
   onHeadsetDisconnect,
   onHeadsetRefresh,
   onHeadsetTest,
+  onHeadsetRepair,
 }) => {
   const [headsetMode, setHeadsetMode] = useState<'talk' | 'listen'>('talk');
   const [headsetMirror, setHeadsetMirror] = useState(true);
@@ -604,6 +606,23 @@ export const GuideView: React.FC<GuideViewProps> = ({
               </View>
             </>
           )}
+          {headsetStatus?.installed && !headsetStatus?.running && (
+            <View style={{ marginTop: 10, padding: 12, borderRadius: 12, backgroundColor: '#FFF6EC', borderWidth: 1.5, borderColor: '#FFD8B3' }}>
+              <Text style={[g.small, { color: '#B25E00', fontWeight: '700', marginTop: 0 }]}>
+                AirPods support is installed but not running yet. Press “Repair / start”. If that still fails, run the full setup again.
+              </Text>
+              <View style={g.rowWrap}>
+                {onHeadsetRepair && (
+                  <Btn label={headsetBusy === 'repair' ? 'Starting…' : '🔧 Repair / start AirPods support'} color="#F08C00"
+                    onPress={onHeadsetRepair} off={!!headsetBusy} />
+                )}
+                {onInstallHeadsetSupport && (
+                  <Btn label="⬇️ Run AirPods setup again" color="#B04BE0" onPress={onInstallHeadsetSupport}
+                    off={!!robotUpdate?.running || isGuideRunning} />
+                )}
+              </View>
+            </View>
+          )}
           <Text style={styles.inputLabel}>Use the headset for</Text>
           <Toggle value={headsetMode} onChange={(v) => setHeadsetMode(v)}
             labels={[['talk', '🎙️ Talk & hear (mic + speaker)'], ['listen', '🔊 Hear only (better sound)']]} />
@@ -626,13 +645,19 @@ export const GuideView: React.FC<GuideViewProps> = ({
             )}
             <Btn label="↻" color="#A3A0BA" onPress={onHeadsetRefresh} />
           </View>
-          {headsetStatus?.mac && headsetStatus?.enabled && (
+          {headsetStatus?.installed && (
             <View style={{ marginTop: 12, padding: 12, borderRadius: 12, backgroundColor: '#FAF6FF', borderWidth: 1.5, borderColor: '#E9D8FA' }}>
-              <Text style={styles.inputLabel}>AirPods volume (robot speech on the AirPods)</Text>
-              <VolumeBar value={headsetVolume} onChange={changeVolume} disabled={!!headsetBusy} />
+              <Text style={styles.inputLabel}>🔊 Test sound & volume</Text>
+              {!(headsetStatus?.mac && headsetStatus?.enabled) && (
+                <Text style={[g.small, { color: '#B25E00', fontWeight: '700' }]}>
+                  Connect your AirPods first (Scan → Connect below); then these work.
+                </Text>
+              )}
+              <VolumeBar value={headsetVolume} onChange={changeVolume}
+                disabled={!!headsetBusy || !(headsetStatus?.mac && headsetStatus?.enabled)} />
               <View style={g.row}>
                 <Btn label={headsetBusy === 'test' ? 'Playing…' : '🔊 Play test sound'} color="#B04BE0"
-                  onPress={onHeadsetTest} off={!!headsetBusy || !onHeadsetTest} flex />
+                  onPress={onHeadsetTest} off={!!headsetBusy || !onHeadsetTest || !(headsetStatus?.mac && headsetStatus?.enabled)} flex />
               </View>
               <Text style={g.small}>
                 Plays a short chime on the AirPods only (not the robot speaker). If you hear nothing: check the AirPods are in

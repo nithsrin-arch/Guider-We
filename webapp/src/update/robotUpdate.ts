@@ -351,14 +351,32 @@ else
     "[Service]" "Type=simple" "ExecStart=$B $ARGS" "Restart=on-failure" "RestartSec=3" "" \\
     "[Install]" "WantedBy=bluetooth.target" > "$R/etc/systemd/system/bluealsa.service"
   echo "Created bluealsa.service (this BlueALSA version has none)"
+  # Our unit runs BlueALSA as root: allow root to own the org.bluealsa D-Bus name.
+  mkdir -p "$R/etc/dbus-1/system.d"
+  printf '%s\n' '<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"' \
+    ' "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">' '<busconfig>' \
+    '  <policy user="root"><allow own_prefix="org.bluealsa"/><allow send_destination="org.bluealsa"/></policy>' \
+    '  <policy group="audio"><allow send_destination="org.bluealsa"/></policy>' '</busconfig>' \
+    > "$R/etc/dbus-1/system.d/guider-bluealsa.conf"
 fi
+# "Couldn't acquire D-Bus name: org.bluealsa" = another BlueALSA copy holds the
+# name, or D-Bus has not loaded BlueALSA's permission file yet. Stop every copy
+# and reload (not restart) D-Bus, so Bluetooth stays connected.
+systemctl stop bluealsa >/dev/null 2>&1 || true
+pkill -x bluealsa >/dev/null 2>&1 || true
+sleep 1
+systemctl reload dbus >/dev/null 2>&1 || dbus-send --system --type=method_call --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || true
 systemctl daemon-reload
 systemctl enable bluealsa >/dev/null 2>&1 || true
-systemctl restart bluealsa
+systemctl reset-failed bluealsa >/dev/null 2>&1 || true
+systemctl start bluealsa
 sleep 2
 if systemctl is-active --quiet bluealsa; then
   echo "BlueALSA is running"
 else
-  echo "BlueALSA did not start:"; journalctl -u bluealsa -n 20 --no-pager 2>/dev/null || true; exit 1
+  echo "BlueALSA did not start:"; journalctl -u bluealsa -n 20 --no-pager 2>/dev/null || true
+  echo "Other BlueALSA processes:"; pgrep -a bluealsa || echo "(none)"
+  echo "Who owns org.bluealsa:"; busctl --system status org.bluealsa 2>/dev/null | head -4 || echo "(nobody)"
+  exit 1
 fi
 `;

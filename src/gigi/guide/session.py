@@ -83,6 +83,13 @@ class GuideIO:
     def get_frame(self) -> np.ndarray | None:
         return None
 
+    def look_at(self, x: float, y: float = 0.0) -> None:
+        """Point the face's eyes (no-op without a face)."""
+
+    def pump(self, seconds: float) -> None:
+        """Wait while keeping the face display alive."""
+        time.sleep(seconds)
+
     def close(self) -> None:
         pass
 
@@ -258,10 +265,19 @@ def build_robot(stt: str = "auto") -> Any:
 class GigiRobotIO(GuideIO):
     """Real robot: GigiRobot face + speech + hearing + vision + movement."""
 
-    def __init__(self, robot: Any = None, stt: str = "auto") -> None:
+    def __init__(self, robot: Any = None, stt: str = "auto", eyes: bool = True) -> None:
         if robot is None:
             robot = build_robot(stt)
         self.robot = robot
+        self.eyes: Any = None
+        face = getattr(robot, "face", None)
+        if eyes and face is not None:
+            try:
+                from gigi.expression.binocular_eyes import BinocularEyes
+
+                self.eyes = BinocularEyes().attach(face)
+            except Exception as exc:
+                logger.warning("Binocular eyes not available: %s", exc)
         self.hearing_available = bool(getattr(robot, "hearing", None))
         self.movement = getattr(robot, "movement", None)
         self._own_vision = False
@@ -307,7 +323,28 @@ class GigiRobotIO(GuideIO):
         vision = getattr(self.robot, "vision", None)
         return vision.get_latest_frame() if vision is not None else None
 
+    def look_at(self, x: float, y: float = 0.0) -> None:
+        if self.eyes is not None:
+            self.eyes.look(x, y)
+
+    def pump(self, seconds: float) -> None:
+        # OpenCV faces only repaint on the main thread: keep repainting while
+        # guide mode waits, so the eyes (and the face) stay alive.
+        wait = getattr(self.robot, "_cv_wait", None)
+        if callable(wait):
+            try:
+                wait(seconds)
+                return
+            except Exception:
+                pass
+        time.sleep(seconds)
+
     def close(self) -> None:
+        if self.eyes is not None:
+            try:
+                self.eyes.detach()
+            except Exception:
+                pass
         vision = getattr(self.robot, "vision", None)
         if self._own_vision and vision is not None:
             try:
@@ -533,6 +570,26 @@ class GuideSession:
             logger.debug("Camera frame not sent: %s", exc)
             return False
 
+    def _update_gaze(self, dets: Sequence[Detection]) -> None:
+        """Make the face's eyes look at what matters most in the camera view."""
+        if not getattr(self.cfg, "eyes_enabled", True) or not dets:
+            return
+        from gigi.guide.navigator import HAZARD_RULES, gaze_from_offset
+
+        pick: Detection | None = None
+        if self.navigator is not None:
+            hits = [d for d in dets if self.navigator.target.matches(d)]
+            pick = max(hits, key=lambda d: d.area_ratio) if hits else None
+        if pick is None:
+            hazard_labels = {lbl for rule in HAZARD_RULES for lbl in rule.labels if lbl != "person"}
+            hz = [d for d in dets if d.label in hazard_labels]
+            people = [d for d in dets if d.label == "person"]
+            pool = hz or people or list(dets)
+            pick = max(pool, key=lambda d: d.area_ratio)
+        x, y = gaze_from_offset(pick.center_offset, pick.vertical_offset,
+                                self.cfg.camera_facing, getattr(self.cfg, "eyes_flip", False))
+        self.io.look_at(x, y)
+
     def _perception_loop(self) -> None:
         last = time.time()
         while not self._stop.is_set():
@@ -546,6 +603,7 @@ class GuideSession:
             dets = self.detector.detect(frame) if frame is not None else []
             if frame is not None:
                 self._remember_frame(frame, start)
+            self._update_gaze(dets)
             with self._dets_lock:
                 self._detections = dets
                 self._det_seq += 1
@@ -876,7 +934,7 @@ class GuideSession:
                 self.tick()
                 if max_seconds is not None and time.time() - t0 > max_seconds:
                     break
-                time.sleep(0.05)
+                self.io.pump(0.05)
         finally:
             self.shutdown()
 
@@ -910,7 +968,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.sim:
         io: GuideIO = SimIO(camera=args.camera, video=args.video, text_input=args.text, script=args.say)
     else:
-        io = GigiRobotIO(stt=cfg.stt)
+        io = GigiRobotIO(stt=cfg.stt, eyes=cfg.eyes_enabled)
     session = GuideSession(io, cfg, control=ControlQueue())
     try:
         session.run(target=args.target, max_seconds=args.seconds)
