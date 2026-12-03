@@ -48,11 +48,12 @@ from typing import Any, Callable, Sequence
 import numpy as np
 
 from gigi.guide.config import GuideConfig, cold_start_config, cold_start_enabled, load_guide_config
-from gigi.guide.detector import Detection, GuideDetector
+from gigi.guide.detector import Detection, GuideDetector, draw_detections
 from gigi.guide.dialogue import ROBOT_NAME, GuideDialogue, Intent, describe_scene, parse_decision, parse_intent
 from gigi.guide.events import ControlQueue, EventReporter
 from gigi.guide.feedback import FeedbackController
-from gigi.guide.navigator import STOP_WARNING, GuidanceUpdate, HazardAssessor, HazardEvent, Navigator, resolve_target
+from gigi.guide.navigator import (STOP_WARNING, GuidanceUpdate, HazardAssessor, HazardEvent, Navigator,
+                                  resolve_target, summarize_route)
 
 logger = logging.getLogger("gigi.guide.session")
 
@@ -171,6 +172,37 @@ def apply_stt(choice: str) -> None:
         hearing.HEARING_OPTION = "whisper"   # its NPU/CPU switch is inside Hearing()
 
 
+def use_headset_mic(robot_module: Any) -> bool:
+    """Prefer a connected Bluetooth headset's microphone (AirPods "talk" mode).
+
+    The original Hearing picks the first USB microphone; this makes it pick
+    the headset first when one is connected, and keeps hearing on even if no
+    USB microphone is plugged in. Returns True if the headset mic will be used.
+    """
+    try:
+        from gigi.hardware import headset
+
+        if headset.headset_input_index() is None:
+            return False
+        import gigi.perception.hearing as hearing
+
+        original = getattr(hearing.Hearing, "_guider_original_mic", None) or hearing.Hearing.get_usb_microphone
+
+        def pick_microphone(self: Any) -> int | None:
+            idx = headset.headset_input_index()
+            return idx if idx is not None else original(self)
+
+        hearing.Hearing._guider_original_mic = original
+        hearing.Hearing.get_usb_microphone = pick_microphone
+        if not getattr(robot_module, "HAS_HEARING", True):
+            robot_module.HAS_HEARING = True
+        logger.info("Using the Bluetooth headset microphone.")
+        return True
+    except Exception as exc:
+        logger.warning("Headset microphone not available: %s", exc)
+        return False
+
+
 def build_robot(stt: str = "auto") -> Any:
     """Create the GigiRobot, without hearing if no microphone works.
 
@@ -181,7 +213,8 @@ def build_robot(stt: str = "auto") -> Any:
     import gigi.core.robot as robot_module
     from gigi.hardware.calibration import is_motor_calibrated
 
-    if getattr(robot_module, "HAS_HEARING", False) and not microphone_available():
+    headset_mic = use_headset_mic(robot_module)
+    if getattr(robot_module, "HAS_HEARING", False) and not headset_mic and not microphone_available():
         logger.warning("No microphone found - starting guide mode without hearing.")
         robot_module.HAS_HEARING = False
     choice = "off"
@@ -385,6 +418,14 @@ class GuideSession:
         self._nav_seq = -1
         self._fps = 0.0
         self._hazard_q: "queue.Queue[HazardEvent]" = queue.Queue()
+        # Live camera view for the app (off unless the app asks for it).
+        self.camera_enabled = False
+        self.camera_interval = 1.0
+        self._last_frame_sent = 0.0
+        # Route of the current trip, summarised on arrival.
+        self.route: list[dict[str, Any]] = []
+        self._route_start = 0.0
+        self.last_route: dict[str, Any] | None = None
         self._last_thumb: np.ndarray | None = None
         self._last_infer = 0.0
         self.skipped_frames = 0
@@ -426,6 +467,8 @@ class GuideSession:
             "places": sorted(self.cfg.places),
             "stt": getattr(getattr(self.io, "robot", None), "guide_stt", None),
             "skipped_frames": self.skipped_frames,
+            "camera": self.camera_enabled,
+            "route": self.last_route,
             "hearing": bool(getattr(self.io, "hearing_available", True)),
         }
 
@@ -464,11 +507,38 @@ class GuideSession:
             self._last_thumb = None
         self._last_infer = now
 
+    def _maybe_send_frame(self, frame: np.ndarray | None, now: float) -> bool:
+        """Send a small JPEG (with detection boxes) to the app, if it asked."""
+        if not self.camera_enabled or frame is None or now - self._last_frame_sent < self.camera_interval:
+            return False
+        try:
+            import base64
+
+            import cv2
+
+            dets, _ = self.detections()
+            img = draw_detections(frame, dets)
+            h, w = img.shape[:2]
+            scale = 320.0 / max(1, w)
+            if scale < 1.0:
+                img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 55])
+            if not ok:
+                return False
+            self._last_frame_sent = now
+            self.reporter.emit("frame", jpeg=base64.b64encode(buf.tobytes()).decode("ascii"),
+                               w=int(img.shape[1]), h=int(img.shape[0]))
+            return True
+        except Exception as exc:
+            logger.debug("Camera frame not sent: %s", exc)
+            return False
+
     def _perception_loop(self) -> None:
         last = time.time()
         while not self._stop.is_set():
             start = time.time()
             frame = self.io.get_frame()
+            self._maybe_send_frame(frame, start)
             if frame is not None and self._frame_unchanged(frame, start):
                 self.skipped_frames += 1
                 self._stop.wait(self._period())
@@ -526,6 +596,8 @@ class GuideSession:
                 self.reporter.emit("vision_model", **self.detector.info())
         self.navigator = Navigator.from_config(spec, self.cfg)
         self.target_name = spec.name
+        self.route = []
+        self._route_start = time.time()
         self.last_guidance = None
         self.reporter.emit("target", target=spec.to_dict())
         self.say(self.dialogue.start_guiding(spec.name))
@@ -574,6 +646,13 @@ class GuideSession:
             answer = str(cmd.get("answer", "")).lower()
             if answer in ("yes", "no"):
                 self.pending_text.append(answer)
+        elif action == "camera":  # live camera view in the app
+            self.camera_enabled = bool(cmd.get("enabled", True))
+            try:
+                self.camera_interval = min(5.0, max(0.5, float(cmd.get("interval", 1.0))))
+            except (TypeError, ValueError):
+                self.camera_interval = 1.0
+            self._last_frame_sent = 0.0
         elif action == "help":
             self.enter_help()
         elif action == "reload_config":
@@ -732,6 +811,9 @@ class GuideSession:
         self.last_guidance = update
         if update.changed:
             self.reporter.emit("guidance", **update.to_dict())
+            if update.phase != "arrived":
+                self.route.append({"t": round(time.time() - self._route_start, 2), "phase": update.phase,
+                                   "direction": update.direction, "distance": update.distance})
         if update.phase == "arrived":
             self.on_arrived()
             return
@@ -746,7 +828,9 @@ class GuideSession:
     def on_arrived(self) -> None:
         self.set_state("arrived")
         self.feedback.pat()                 # gentle right-hand pat
+        self.last_route = summarize_route(self.route, time.time() - self._route_start, self.target_name)
         self.reporter.emit("arrived", target=self.target_name)
+        self.reporter.emit("route", **self.last_route)
         self.say(self.dialogue.arrived(self.target_name))
         self.navigator = None
         self._back_to_original_model()

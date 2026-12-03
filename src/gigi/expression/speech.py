@@ -247,6 +247,25 @@ def _select_default_alsa_device() -> str:
     return "hw:0,0"
 
 
+def _route_to_headset(sound: Any, file: str) -> None:
+    """Also play this sentence on a connected Bluetooth headset (AirPods).
+
+    Added for Guider-We (see ``gigi.hardware.headset``). Starts the headset
+    copy at the same moment as the speaker and mutes the speaker when the
+    headset is set to be the only output. Any problem is ignored, so speech
+    always continues on the robot speaker as before.
+    """
+    try:
+        from gigi.hardware import headset
+
+        muted = headset.speaker_muted()
+        played = headset.mirror_play(file)
+        if hasattr(sound, "set_volume"):
+            sound.set_volume(0.0 if (muted and played) else 1.0)
+    except Exception:
+        pass
+
+
 if SOUND_OPTION == "pygame":
     # SDL reads device settings during import/initialization. Respect explicit
     # deployment overrides rather than replacing a user's selected device.
@@ -1247,6 +1266,7 @@ class Speech:
             with self.pygame_lock:
                 if start_time_container is not None:
                     start_time_container[0] = time.time()
+                _route_to_headset(sound, file)
                 sound.play()
                 duration_ms = int(sound.get_length() * 1000)
                 clock = pygame_time.Clock()
@@ -1300,6 +1320,7 @@ class Speech:
             with self.pygame_lock:
                 if start_time_container is not None:
                     start_time_container[0] = time.time()
+                _route_to_headset(sound, file)
                 sound.play()
                 duration_ms = int(sound.get_length() * 1000)
                 clock = pygame_time.Clock()

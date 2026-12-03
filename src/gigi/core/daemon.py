@@ -1910,6 +1910,39 @@ def handle_guide_command(command: str, msg: dict[str, Any] | None) -> None:
         _run_guide_feedback_test(test)
 
 
+def handle_headset_command(command: str, msg: dict[str, Any] | None) -> None:
+    """Bluetooth headset (AirPods) commands; slow ones run in a worker thread.
+
+    * ``headset_status`` -> ``{"status": "headset_status", ...}``
+    * ``headset_scan`` (``seconds``) -> ``{"status": "headset_scan", "devices": [...]}``
+    * ``headset_connect`` (``mac``, ``mode``: talk|listen, ``mirror``: bool)
+    * ``headset_set`` (``mode``/``mirror``/``enabled``), ``headset_disconnect``
+    """
+    from gigi.hardware import headset
+
+    msg = msg or {}
+
+    def _reply(kind: str, result: dict[str, Any]) -> None:
+        send_to_active_client({"status": kind, **result, "headset": headset.status()})
+
+    if command == "headset_status":
+        send_to_active_client({"status": "headset_status", "headset": headset.status()})
+    elif command == "headset_scan":
+        seconds = float(msg.get("seconds") or 12)
+        threading.Thread(target=lambda: _reply("headset_scan", headset.scan(seconds)), daemon=True).start()
+    elif command == "headset_connect":
+        mac, mode, mirror = str(msg.get("mac") or ""), str(msg.get("mode") or "talk"), msg.get("mirror", True) is not False
+        threading.Thread(target=lambda: _reply("headset_result", headset.connect(mac, mode, mirror)), daemon=True).start()
+    elif command == "headset_set":
+        _reply("headset_result", headset.update(
+            mode=msg.get("mode") if isinstance(msg.get("mode"), str) else None,
+            mirror=msg.get("mirror") if isinstance(msg.get("mirror"), bool) else None,
+            enabled=msg.get("enabled") if isinstance(msg.get("enabled"), bool) else None,
+        ))
+    elif command == "headset_disconnect":
+        threading.Thread(target=lambda: _reply("headset_result", headset.disconnect()), daemon=True).start()
+
+
 def process_command_line(line: str) -> None:
     """Parse and dispatch one application command without its newline delimiter.
 
@@ -3244,6 +3277,12 @@ def process_command_line(line: str) -> None:
                 "status": "error",
                 "message": f"Failed to save motor calibration: {e}",
             })
+
+    elif command in ("headset_status", "headset_scan", "headset_connect", "headset_set", "headset_disconnect"):
+        try:
+            handle_headset_command(command, msg if isinstance(msg, dict) else None)
+        except Exception as e:
+            send_to_active_client({"status": "error", "message": f"Headset error: {e}"})
 
     elif command in ("guide_status", "guide_config", "guide_control"):
         try:

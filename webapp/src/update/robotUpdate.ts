@@ -218,3 +218,117 @@ export async function runModelInstall(deps: RobotUpdateDeps): Promise<boolean> {
     return false;
   }
 }
+
+/** One package the robot's apt says it needs: URL, file name, size, checksum. */
+export interface AptPackage {
+  url: string;
+  file: string;
+  size: number;
+  hashType: string; // MD5Sum | SHA1 | SHA256 | SHA512
+  hash: string;
+}
+
+/** Parse `apt-get install --print-uris -qq` output lines. */
+export function parseAptUris(output: string): AptPackage[] {
+  const out: AptPackage[] = [];
+  for (const line of output.split('\n')) {
+    const m = line.trim().match(/^'([^']+)'\s+(\S+)\s+(\d+)\s+(\w+):([0-9a-fA-F]+)/);
+    if (m && /\.deb$/i.test(m[2])) {
+      out.push({ url: m[1], file: m[2], size: Number(m[3]), hashType: m[4], hash: m[5].toLowerCase() });
+    }
+  }
+  return out;
+}
+
+const HASH_TOOLS: Record<string, string> = { MD5Sum: 'md5sum', SHA1: 'sha1sum', SHA256: 'sha256sum', SHA512: 'sha512sum' };
+export const HEADSET_PACKAGES = ['bluez-alsa-utils', 'libasound2-plugin-bluez'];
+
+/**
+ * Install AirPods / Bluetooth headset support (BlueALSA) on a robot that may
+ * have no internet: the robot's apt lists the exact packages it needs, this
+ * computer downloads them (local `/__guider_fetch` helper), and they are sent
+ * over Bluetooth, checksum-verified on the robot, and installed with dpkg.
+ * BlueALSA is then started with the headset ("talk", HFP/HSP) and A2DP
+ * profiles. The robot's own Bluetooth settings are not changed.
+ */
+export async function runHeadsetSupportInstall(deps: RobotUpdateDeps): Promise<boolean> {
+  const { runShell, ensureShell, progress, log } = deps;
+  const STAGE_DIR = '/tmp/guider_debs';
+  const BIG = 60000;
+  const must = async (cmd: string, what: string, timeoutMs?: number) => {
+    const res = await runShell(`${cmd} ${UPDATE_MARKER}`, timeoutMs);
+    if (!res.success) {
+      throw new Error(`${what} failed: ${(res.error || res.output || `exit ${res.returncode}`).slice(-500)}`);
+    }
+    return res;
+  };
+  try {
+    progress(2, 'Opening the robot terminal over Bluetooth…');
+    if (!(await ensureShell())) throw new Error('Could not enable "SSH over Bluetooth" on the robot.');
+
+    progress(5, 'Asking the robot which packages it needs…');
+    const pkgs = HEADSET_PACKAGES.join(' ');
+    const uris = await runShell(`apt-get install --print-uris -y -qq ${pkgs} 2>&1 ${UPDATE_MARKER}`, 120000);
+    const text = `${uris.output || ''}\n${uris.error || ''}`;
+    if (/Unable to locate package/i.test(text)) {
+      throw new Error(
+        "The robot's package lists don't include BlueALSA. Connect the robot to Wi-Fi once and run " +
+          "'sudo apt-get update' in the Bluetooth terminal, then try again."
+      );
+    }
+    const list = parseAptUris(text);
+    if (list.length) {
+      const total = list.reduce((n, p) => n + p.size, 0);
+      log(`Robot needs ${list.length} package(s), ${(total / 1024).toFixed(0)} KB: ${list.map((p) => p.file).join(', ')}`, 'info');
+      await must(`rm -rf ${STAGE_DIR} && mkdir -p ${STAGE_DIR} && echo READY`, 'Preparing');
+      let done = 0;
+      for (const p of list) {
+        progress(8 + Math.round((done / list.length) * 70), `Downloading ${p.file} on this computer…`);
+        const resp = await fetch(`/__guider_fetch?url=${encodeURIComponent(p.url)}`);
+        if (!resp.ok) {
+          throw new Error(
+            `Could not download ${p.file} (${resp.status}). Run the website locally with "npm run web" and keep this computer online.`
+          );
+        }
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        const b64 = toBase64(bytes);
+        const chunks = Math.ceil(b64.length / BIG);
+        for (let i = 0; i < chunks; i++) {
+          progress(8 + Math.round(((done + (i + 1) / chunks) / list.length) * 70), `Sending ${p.file} (${i + 1}/${chunks})`);
+          await must(`printf '%s' '${b64.slice(i * BIG, (i + 1) * BIG)}' >> ${STAGE_DIR}/${p.file}.b64`, `Sending ${p.file}`, 120000);
+        }
+        const tool = HASH_TOOLS[p.hashType] || 'sha256sum';
+        await must(
+          `base64 -d ${STAGE_DIR}/${p.file}.b64 > ${STAGE_DIR}/${p.file} && rm ${STAGE_DIR}/${p.file}.b64 && ` +
+            `echo "${p.hash}  ${STAGE_DIR}/${p.file}" | ${tool} -c --quiet - && echo OK`,
+          `Checking ${p.file}`
+        );
+        done += 1;
+      }
+      progress(82, 'Installing on the robot…');
+      await must(`sudo dpkg -i ${STAGE_DIR}/*.deb && echo INSTALLED`, 'Install', 300000);
+    } else {
+      log('BlueALSA packages are already installed on the robot.', 'info');
+    }
+
+    progress(92, 'Turning on headset (microphone) support…');
+    // Profiles: A2DP for good-quality sound, HFP/HSP for the headset microphone.
+    await must(
+      `B=$(command -v bluealsa) && sudo mkdir -p /etc/systemd/system/bluealsa.service.d && ` +
+        `printf '[Service]\\nExecStart=\\nExecStart=%s -S -p a2dp-source -p hfp-ag -p hsp-ag\\n' "$B" | ` +
+        `sudo tee /etc/systemd/system/bluealsa.service.d/guider-headset.conf >/dev/null && ` +
+        `sudo systemctl daemon-reload && sudo systemctl enable bluealsa >/dev/null 2>&1; ` +
+        `sudo systemctl restart bluealsa && systemctl is-active bluealsa`,
+      'Starting BlueALSA',
+      60000
+    );
+    await runShell(`rm -rf ${STAGE_DIR} ${UPDATE_MARKER}`).catch(() => undefined);
+    progress(100, 'AirPods support installed. Now scan and connect your AirPods below.');
+    log('AirPods / headset support (BlueALSA) installed on the robot.', 'success');
+    return true;
+  } catch (e: any) {
+    log(`AirPods support install failed: ${e?.message || e}`, 'error');
+    progress(-1, `Update failed: ${e?.message || e}`);
+    return false;
+  }
+}

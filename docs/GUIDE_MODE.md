@@ -292,6 +292,50 @@ between runs instead, start the robot service with
 In guide mode the robot introduces itself as **Guider-We** (`ROBOT_NAME` in
 `src/gigi/guide/dialogue.py`), and the website header reads **Guider-We**.
 
+## AirPods / Bluetooth headset (talk and hear)
+
+The robot plays sound straight to ALSA, so Bluetooth audio goes through
+**BlueALSA**. The robot's own Bluetooth settings are not changed.
+
+1. **Install support once** – Guide Mode tab → *🎧 AirPods* card →
+   **⬇️ INSTALL AIRPODS SUPPORT**. The robot's apt lists the exact packages it
+   needs (`bluez-alsa-utils`, `libasound2-plugin-bluez` + missing
+   dependencies) for its own OS/CPU; your computer downloads them (the local
+   website helper `/__guider_fetch`, so run the site with `npm run web`), sends
+   them over Bluetooth, the robot checks each checksum and installs them, and
+   BlueALSA starts with the A2DP and headset (HFP/HSP) profiles. The robot
+   needs no Wi-Fi. If it says the package lists are missing, connect the robot
+   to Wi-Fi once and run `sudo apt-get update`.
+2. **Pair** – AirPods in the case, lid open, hold the case button until the
+   light flashes white → **🔍 Scan for AirPods** → **Connect**.
+3. **Choose** – *🎙️ Talk & hear* uses the AirPods microphone and speaker
+   (phone-call quality); *🔊 Hear only* gives better sound and keeps the
+   robot's microphone. *Also play on robot speaker* plays speech on both.
+4. **Start Guide Mode after connecting** so it listens through the AirPods
+   microphone.
+
+Robot side: `src/gigi/hardware/headset.py` (pairing via `bluetoothctl`, ALSA
+device `guider_headset` in `/etc/alsa/conf.d/60-guider-headset.conf` –
+`/etc/asound.conf` is untouched), a guarded hook in
+`src/gigi/expression/speech.py` that also plays each sentence on the headset,
+and daemon commands `headset_status|scan|connect|set|disconnect`.
+
+Limits: expect ~0.1–0.3 s delay between the speaker and the AirPods. The
+AirPods microphone needs the robot's Bluetooth chip to route call audio over
+HCI; if *Talk & hear* connects but the robot hears nothing, use *Hear only*
+and the robot's microphone. The robot's Bluetooth link to your computer and
+the AirPods share one radio, so audio can occasionally stutter.
+
+## Live camera and route
+
+* **📷 Live camera** (Guide Mode tab, while guide mode runs): about one small
+  JPEG per second with the detected objects boxed. Sent only while the card
+  is on, to spare Bluetooth bandwidth and the battery.
+* **🗺️ Path** (appears after arriving): the steps taken ("Turn left · 3 s",
+  "Walk straight ahead · 8 s", …), the total time, and a rough top-down
+  sketch built from the directions given (not measured – the robot has no
+  odometry).
+
 ## Low power (battery)
 
 | Setting | Default | Effect |

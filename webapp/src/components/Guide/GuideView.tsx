@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   ScrollView,
   StyleSheet,
+  Image,
 } from 'react-native';
 import { styles } from '../../styles/theme';
 import { ConnectionStatus } from '../../types';
@@ -48,7 +49,51 @@ export interface GuideViewProps {
   guideNeedsUpdate?: boolean;
   onInstallUpdate?: () => void;
   onInstallModel?: () => void;
+  guideFrame?: { jpeg: string; w: number; h: number; t: number } | null;
+  guideCameraOn?: boolean;
+  onCamera?: (enabled: boolean) => void;
+  guideRoute?: any;
+  headsetStatus?: any;
+  headsetDevices?: any[];
+  headsetBusy?: string | null;
+  headsetMessage?: string;
+  onInstallHeadsetSupport?: () => void;
+  onHeadsetScan?: () => void;
+  onHeadsetConnect?: (mac: string, mode: 'talk' | 'listen', mirror: boolean) => void;
+  onHeadsetSet?: (patch: Record<string, any>) => void;
+  onHeadsetDisconnect?: () => void;
+  onHeadsetRefresh?: () => void;
 }
+
+/** Rough top-down sketch of the route (no odometry): dots along the path. */
+const RouteSketch: React.FC<{ points: number[][] }> = ({ points }) => {
+  const size = 220;
+  if (!points || points.length < 2) return null;
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const span = Math.max(maxX - minX, maxY - minY, 1);
+  const px = (x: number) => 16 + ((x - minX) / span) * (size - 32) + ((size - 32) - ((maxX - minX) / span) * (size - 32)) / 2;
+  const py = (y: number) => size - 16 - ((y - minY) / span) * (size - 32) - ((size - 32) - ((maxY - minY) / span) * (size - 32)) / 2;
+  const dots: { x: number; y: number }[] = [];
+  for (let i = 1; i < points.length; i++) {
+    const [x0, y0] = points[i - 1];
+    const [x1, y1] = points[i];
+    const n = Math.max(2, Math.round(Math.hypot(px(x1) - px(x0), py(y1) - py(y0)) / 7));
+    for (let k = 0; k <= n; k++) dots.push({ x: px(x0 + ((x1 - x0) * k) / n), y: py(y0 + ((y1 - y0) * k) / n) });
+  }
+  const start = points[0];
+  const end = points[points.length - 1];
+  return (
+    <View style={{ width: size, height: size, backgroundColor: '#F3F1FF', borderRadius: 12, alignSelf: 'center', marginTop: 8 }}>
+      {dots.map((d, i) => (
+        <View key={i} style={{ position: 'absolute', left: d.x - 2, top: d.y - 2, width: 4, height: 4, borderRadius: 2, backgroundColor: '#5E43F3' }} />
+      ))}
+      <Text style={{ position: 'absolute', left: px(start[0]) - 9, top: py(start[1]) - 11, fontSize: 16 }}>🧍</Text>
+      <Text style={{ position: 'absolute', left: px(end[0]) - 9, top: py(end[1]) - 11, fontSize: 16 }}>🏁</Text>
+    </View>
+  );
+};
 
 const QUICK_TARGETS = ['door', 'exit', 'chair', 'stairs', 'table', 'elevator', 'toilet', 'kitchen', 'classroom'];
 const HAND_ACTIONS: { key: string; label: string; color: string; meaning: string }[] = [
@@ -103,7 +148,23 @@ export const GuideView: React.FC<GuideViewProps> = ({
   guideNeedsUpdate,
   onInstallUpdate,
   onInstallModel,
+  guideFrame,
+  guideCameraOn,
+  onCamera,
+  guideRoute,
+  headsetStatus,
+  headsetDevices = [],
+  headsetBusy,
+  headsetMessage,
+  onInstallHeadsetSupport,
+  onHeadsetScan,
+  onHeadsetConnect,
+  onHeadsetSet,
+  onHeadsetDisconnect,
+  onHeadsetRefresh,
 }) => {
+  const [headsetMode, setHeadsetMode] = useState<'talk' | 'listen'>('talk');
+  const [headsetMirror, setHeadsetMirror] = useState(true);
   const connected = connectionStatus === 'connected';
   const [targetText, setTargetText] = useState('');
   const [talkText, setTalkText] = useState('');
@@ -371,6 +432,59 @@ export const GuideView: React.FC<GuideViewProps> = ({
         )}
       </View>
 
+      {/* ---------------- Live camera ---------------- */}
+      {onCamera && (
+        <View style={styles.card}>
+          <View style={[styles.cardHeaderAccent, { backgroundColor: '#0E8BD8' }]} />
+          <Text style={styles.cardSectionTitle}>📷 Live camera</Text>
+          <Text style={g.small}>
+            What the robot's camera sees, with the detected objects boxed (about 1 picture per second, small size to keep
+            Bluetooth and the battery free). Works while guide mode is running.
+          </Text>
+          <View style={g.row}>
+            {guideCameraOn ? (
+              <Btn label="⏹ Hide camera" color="#48446B" onPress={() => onCamera(false)} />
+            ) : (
+              <Btn label="▶ Show camera" color="#0E8BD8" onPress={() => onCamera(true)} off={!isGuideRunning} />
+            )}
+          </View>
+          {guideCameraOn && (
+            guideFrame && guideFrame.jpeg ? (
+              <View style={{ marginTop: 10, alignItems: 'center' }}>
+                <Image
+                  source={{ uri: `data:image/jpeg;base64,${guideFrame.jpeg}` }}
+                  style={{ width: '100%', maxWidth: 480, aspectRatio: guideFrame.w / Math.max(1, guideFrame.h), borderRadius: 10, backgroundColor: '#000' } as any}
+                  resizeMode="contain"
+                  accessibilityLabel="Robot camera view"
+                />
+                <Text style={g.small}>Updated {new Date(guideFrame.t * 1000).toLocaleTimeString()}</Text>
+              </View>
+            ) : (
+              <Text style={g.small}>Waiting for the first picture…</Text>
+            )
+          )}
+        </View>
+      )}
+
+      {/* ---------------- Route after arrival ---------------- */}
+      {guideRoute && (
+        <View style={styles.card}>
+          <View style={[styles.cardHeaderAccent, { backgroundColor: '#1F9D6B' }]} />
+          <Text style={styles.cardSectionTitle}>🗺️ Path to the {guideRoute.target || 'destination'}</Text>
+          <Text style={g.small}>
+            Took {Math.round(guideRoute.seconds || 0)} s · {Math.max(0, (guideRoute.steps || []).length - 1)} step(s). The sketch is
+            approximate (built from the directions given, not measured).
+          </Text>
+          <RouteSketch points={guideRoute.points || []} />
+          {(guideRoute.steps || []).map((st: any, i: number) => (
+            <Text key={i} style={g.det}>
+              {i + 1}. {st.phase === 'arrived' ? '🏁' : st.direction === 'left' || st.direction === 'slightly left' ? '⬅️' : st.direction === 'right' || st.direction === 'slightly right' ? '➡️' : st.phase === 'guiding' ? '⬆️' : '🔍'}{' '}
+              {st.instruction}{st.seconds ? ` · ${st.seconds}s` : ''}
+            </Text>
+          ))}
+        </View>
+      )}
+
       {/* ---------------- Conversation ---------------- */}
       <View style={styles.card}>
         <View style={[styles.cardHeaderAccent, { backgroundColor: '#B04BE0' }]} />
@@ -417,6 +531,79 @@ export const GuideView: React.FC<GuideViewProps> = ({
           <Btn label="Speak" color="#48446B" off={!isGuideRunning || !(draft._say || '').trim()} onPress={() => { onControl('say', { text: draft._say }); setDraft((p) => ({ ...p, _say: '' })); }} />
         </View>
       </View>
+
+      {/* ---------------- AirPods / Bluetooth headset ---------------- */}
+      {onHeadsetScan && (
+        <View style={styles.card}>
+          <View style={[styles.cardHeaderAccent, { backgroundColor: '#B04BE0' }]} />
+          <Text style={styles.cardSectionTitle}>🎧 AirPods / Bluetooth headset</Text>
+          <Text style={g.small}>
+            Talk to the robot and hear it through AirPods. “Talk & hear” uses the AirPods microphone and speaker (phone-call
+            quality); “Hear only” gives better sound and keeps the robot's own microphone.
+          </Text>
+          <View style={g.rowWrap}>
+            <View style={[g.pill, { borderColor: headsetStatus?.installed ? '#1F9D6B' : '#F08C00' }]}>
+              <Text style={[g.pillText, { color: headsetStatus?.installed ? '#1F9D6B' : '#F08C00' }]}>
+                {headsetStatus?.installed ? (headsetStatus?.running ? '✅ Support installed' : '⚠️ Installed, not running') : '⬇️ Support not installed'}
+              </Text>
+            </View>
+            {headsetStatus?.mac && (
+              <View style={[g.pill, { borderColor: headsetStatus?.connected ? '#1F9D6B' : '#A3A0BA' }]}>
+                <Text style={[g.pillText, { color: headsetStatus?.connected ? '#1F9D6B' : '#48446B' }]}>
+                  🎧 {headsetStatus?.name || headsetStatus?.mac} · {headsetStatus?.connected ? 'connected' : 'not connected'}
+                  {headsetStatus?.enabled ? ` · ${headsetStatus?.mode === 'listen' ? 'hear only' : 'talk & hear'}` : ' · off'}
+                </Text>
+              </View>
+            )}
+          </View>
+          {!headsetStatus?.installed && onInstallHeadsetSupport && (
+            <>
+              <Text style={g.note}>
+                Step 1 (once): install AirPods support. This computer downloads the packages and sends them to the robot over
+                Bluetooth – the robot does not need Wi-Fi. Keep this computer online and run the website with “npm run web”.
+              </Text>
+              <View style={g.row}>
+                <Btn label="⬇️ INSTALL AIRPODS SUPPORT" color="#B04BE0" onPress={onInstallHeadsetSupport}
+                  off={!!robotUpdate?.running || isGuideRunning} flex />
+              </View>
+            </>
+          )}
+          <Text style={styles.inputLabel}>Use the headset for</Text>
+          <Toggle value={headsetMode} onChange={(v) => setHeadsetMode(v)}
+            labels={[['talk', '🎙️ Talk & hear (mic + speaker)'], ['listen', '🔊 Hear only (better sound)']]} />
+          <Text style={styles.inputLabel}>Robot speaker</Text>
+          <Toggle value={headsetMirror} onChange={(v) => setHeadsetMirror(v)}
+            labels={[[true, 'Also play on robot speaker'], [false, 'AirPods only']]} />
+          <Text style={g.note}>
+            Step 2: put the AirPods in the case, open the lid, press and hold the button on the back until the light flashes
+            white, then press Scan.
+          </Text>
+          <View style={g.rowWrap}>
+            <Btn label={headsetBusy === 'scan' ? 'Scanning…' : '🔍 Scan for AirPods'} color="#48446B" onPress={onHeadsetScan}
+              off={!!headsetBusy || !headsetStatus?.installed} />
+            {headsetStatus?.mac && headsetStatus?.enabled && (
+              <>
+                <Btn label="💾 Apply mode" color="#5E43F3"
+                  onPress={() => onHeadsetSet && onHeadsetSet({ mode: headsetMode, mirror: headsetMirror })} off={!!headsetBusy} />
+                <Btn label="⏏ Disconnect" color="#E5384F" onPress={onHeadsetDisconnect} off={!!headsetBusy} />
+              </>
+            )}
+            <Btn label="↻" color="#A3A0BA" onPress={onHeadsetRefresh} />
+          </View>
+          {headsetDevices.map((d: any) => (
+            <View key={d.mac} style={[g.row, { justifyContent: 'space-between' }]}>
+              <Text style={[g.det, { flex: 1 }]}>🎧 {d.name} ({d.mac}){d.connected ? ' · connected' : d.paired ? ' · paired' : ''}</Text>
+              <Btn label={headsetBusy === 'connect' ? 'Connecting…' : 'Connect'} color="#1F9D6B"
+                onPress={() => onHeadsetConnect && onHeadsetConnect(d.mac, headsetMode, headsetMirror)} off={!!headsetBusy} />
+            </View>
+          ))}
+          {!!headsetMessage && <Text style={g.small}>{headsetMessage}</Text>}
+          <Text style={g.small}>
+            Talk & hear: start Guide Mode after connecting so it listens through the AirPods microphone. Expect a short delay
+            between the robot speaker and the AirPods.
+          </Text>
+        </View>
+      )}
 
       {/* ---------------- Right-hand feedback ---------------- */}
       <View style={styles.card}>

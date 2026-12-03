@@ -706,6 +706,14 @@ function AppContent({
   // Robot code update over Bluetooth (uses the robot's existing bt_shell).
   const [robotUpdate, setRobotUpdate] = useState<{ running: boolean; pct: number; text: string } | null>(null);
   const [guideNeedsUpdate, setGuideNeedsUpdate] = useState(false);
+  // Live camera view, route summary, and Bluetooth headset (AirPods).
+  const [guideFrame, setGuideFrame] = useState<{ jpeg: string; w: number; h: number; t: number } | null>(null);
+  const [guideCameraOn, setGuideCameraOn] = useState(false);
+  const [guideRoute, setGuideRoute] = useState<any>(null);
+  const [headsetStatus, setHeadsetStatus] = useState<any>(null);
+  const [headsetDevices, setHeadsetDevices] = useState<any[]>([]);
+  const [headsetBusy, setHeadsetBusy] = useState<string | null>(null);
+  const [headsetMessage, setHeadsetMessage] = useState<string>('');
   const shellWaiterRef = useRef<{ cmd: string; resolve: (r: any) => void; timer: any } | null>(null);
   const [isLoadingScripts, setIsLoadingScripts] = useState(false);
   const [isRobotCalibrated, setIsRobotCalibrated] = useState<boolean | null>(null);
@@ -997,6 +1005,21 @@ function AppContent({
   };
 
   const handleGuideMessage = (msg: any): boolean => {
+    if (msg.status === 'guide_event' && msg.event === 'frame') {
+      // Camera snapshots are large: show them, but never keep them in the event list.
+      setGuideFrame({ jpeg: String(msg.jpeg || ''), w: msg.w || 320, h: msg.h || 240, t: msg.t || Date.now() / 1000 });
+      return true;
+    }
+    if (msg.status === 'headset_status' || msg.status === 'headset_scan' || msg.status === 'headset_result') {
+      if (msg.headset) setHeadsetStatus(msg.headset);
+      if (msg.status === 'headset_scan') setHeadsetDevices(Array.isArray(msg.devices) ? msg.devices : []);
+      if (msg.message) {
+        setHeadsetMessage(String(msg.message));
+        addLog(`Headset: ${msg.message}`, msg.ok === false ? 'error' : 'info');
+      }
+      if (msg.status !== 'headset_status') setHeadsetBusy(null);
+      return true;
+    }
     if (msg.status === 'guide_event') {
       const ev = msg;
       setGuideEvents((prev) => [...prev.slice(-80), ev]);
@@ -1020,6 +1043,8 @@ function AppContent({
       } else if (ev.event === 'hazard') {
         setGuideStatus((prev: any) => ({ ...(prev || {}), hazard: ev }));
         addLog(`Guide ${String(ev.severity).toUpperCase()}: ${ev.message}`, ev.severity === 'emergency' ? 'error' : 'info');
+      } else if (ev.event === 'route') {
+        setGuideRoute(ev);
       } else if (ev.event === 'arrived') {
         addLog(`Guide: arrived at ${ev.target} – pat given 🤚`, 'success');
       } else if (ev.event === 'help') {
@@ -2466,6 +2491,8 @@ function AppContent({
       return;
     }
     pendingGuideTargetRef.current = target && target.trim() ? target.trim() : null;
+    setGuideFrame(null);
+    setGuideCameraOn(false);
     setGuideTranscript([]);
     setGuideStatus(null);
     setGuideEvents([]);
@@ -2560,6 +2587,51 @@ function AppContent({
     } catch (e: any) {
       setRobotUpdate({ running: false, pct: 0, text: `Update failed: ${e?.message || e}` });
       addLog(`Model install failed: ${e?.message || e}`, 'error');
+    }
+  };
+
+  const handleGuideCamera = (enabled: boolean) => {
+    setGuideCameraOn(enabled);
+    if (!enabled) setGuideFrame(null);
+    sendJsonCommand({ command: 'guide_control', action: 'camera', enabled, interval: 1.0 });
+  };
+
+  const handleHeadsetRefresh = () => {
+    void sendSilentJsonCommand({ command: 'headset_status' });
+  };
+  const handleHeadsetScan = () => {
+    setHeadsetBusy('scan');
+    setHeadsetMessage('Scanning for about 12 seconds… (AirPods: lid open, hold the case button until the light flashes white)');
+    sendJsonCommand({ command: 'headset_scan', seconds: 12 });
+  };
+  const handleHeadsetConnect = (mac: string, mode: 'talk' | 'listen', mirror: boolean) => {
+    setHeadsetBusy('connect');
+    setHeadsetMessage('Pairing and connecting…');
+    sendJsonCommand({ command: 'headset_connect', mac, mode, mirror });
+  };
+  const handleHeadsetSet = (patch: Record<string, any>) => {
+    sendJsonCommand({ command: 'headset_set', ...patch });
+  };
+  const handleHeadsetDisconnect = () => {
+    setHeadsetBusy('disconnect');
+    sendJsonCommand({ command: 'headset_disconnect' });
+  };
+  const handleInstallHeadsetSupport = async () => {
+    if (!activeConnection.current || robotUpdate?.running) return;
+    setRobotUpdate({ running: true, pct: 0, text: 'Starting…' });
+    addLog('Installing AirPods / headset support on the robot over Bluetooth…', 'info');
+    try {
+      const mod = await import('./src/update/robotUpdate');
+      await mod.runHeadsetSupportInstall({
+        runShell: runRobotShell,
+        ensureShell: ensureRobotShell,
+        progress: (pct: number, text: string) =>
+          setRobotUpdate({ running: pct >= 0 && pct < 100, pct: Math.max(0, pct), text }),
+        log: (text: string, type: any = 'info') => addLog(text, type),
+      });
+      handleHeadsetRefresh();
+    } catch (e: any) {
+      setRobotUpdate({ running: false, pct: 0, text: `Update failed: ${e?.message || e}` });
     }
   };
 
@@ -3345,6 +3417,7 @@ Conform strictly to JSON state machine specification:
             setActiveTab('guide');
             if (connectionStatus === 'connected') {
               handleGuideRefresh();
+              handleHeadsetRefresh();
             }
           }}
           activeOpacity={0.8}
@@ -3521,6 +3594,20 @@ Conform strictly to JSON state machine specification:
           guideNeedsUpdate={guideNeedsUpdate}
           onInstallUpdate={handleInstallRobotUpdate}
           onInstallModel={handleInstallVisionModel}
+          guideFrame={guideFrame}
+          guideCameraOn={guideCameraOn}
+          onCamera={handleGuideCamera}
+          guideRoute={guideRoute}
+          headsetStatus={headsetStatus}
+          headsetDevices={headsetDevices}
+          headsetBusy={headsetBusy}
+          headsetMessage={headsetMessage}
+          onInstallHeadsetSupport={handleInstallHeadsetSupport}
+          onHeadsetScan={handleHeadsetScan}
+          onHeadsetConnect={handleHeadsetConnect}
+          onHeadsetSet={handleHeadsetSet}
+          onHeadsetDisconnect={handleHeadsetDisconnect}
+          onHeadsetRefresh={handleHeadsetRefresh}
         />
       ) : (
         <ManagerView

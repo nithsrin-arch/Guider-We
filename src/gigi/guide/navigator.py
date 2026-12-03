@@ -351,3 +351,60 @@ class HazardAssessor:
             ev.timestamp = now
             return ev
         return None
+
+
+# --------------------------------------------------------------------------
+# Route summary (shown in the app after arriving)
+# --------------------------------------------------------------------------
+
+_TURN_DEGREES = {"left": -45.0, "slightly left": -20.0, "straight": 0.0,
+                 "slightly right": 20.0, "right": 45.0}
+
+
+def _instruction(entry: dict[str, Any]) -> str:
+    phase, direction, distance = entry.get("phase"), entry.get("direction", ""), entry.get("distance", "")
+    if phase == "searching":
+        return "Looking around for the target"
+    if phase == "lost":
+        return "Lost sight of it - turning to find it again"
+    if direction == "straight":
+        return {"far": "Walk straight ahead", "getting closer": "Keep going straight",
+                "near": "A few small steps forward"}.get(distance, "Walk straight ahead")
+    return f"Turn {direction.replace('slightly', 'a little')}" if direction else "Walk"
+
+
+def summarize_route(entries: Sequence[dict[str, Any]], end_t: float, target: str = "") -> dict[str, Any]:
+    """Turn the guidance log of one trip into steps + a schematic path.
+
+    ``entries`` are ``{"t", "phase", "direction", "distance"}`` with ``t`` in
+    seconds since the trip started. Consecutive identical instructions are
+    merged. ``points`` is a rough top-down sketch (no odometry): each turn
+    instruction rotates the heading, walking time moves forward.
+    """
+    entries = sorted(entries, key=lambda e: e.get("t", 0.0))
+    steps: list[dict[str, Any]] = []
+    for i, e in enumerate(entries):
+        start = float(e.get("t", 0.0))
+        end = float(entries[i + 1].get("t", end_t)) if i + 1 < len(entries) else float(end_t)
+        text = _instruction(e)
+        if steps and steps[-1]["instruction"] == text:
+            steps[-1]["seconds"] = round(steps[-1]["seconds"] + max(0.0, end - start), 1)
+            continue
+        steps.append({"instruction": text, "seconds": round(max(0.0, end - start), 1),
+                      "direction": e.get("direction", ""), "phase": e.get("phase", "")})
+    steps.append({"instruction": f"Arrived at the {target}" if target else "Arrived", "seconds": 0.0,
+                  "direction": "", "phase": "arrived"})
+
+    import math
+
+    x = y = heading = 0.0
+    points = [[0.0, 0.0]]
+    for st in steps:
+        if st["phase"] != "guiding":
+            continue
+        heading += _TURN_DEGREES.get(st["direction"], 0.0)
+        dist = max(0.5, st["seconds"])
+        x += math.sin(math.radians(heading)) * dist
+        y += math.cos(math.radians(heading)) * dist
+        points.append([round(x, 2), round(y, 2)])
+    return {"target": target, "seconds": round(float(end_t), 1), "steps": steps, "points": points}

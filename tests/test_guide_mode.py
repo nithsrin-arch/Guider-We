@@ -439,6 +439,145 @@ class TestOriginalModelsAndLowPower(unittest.TestCase):
         self.assertFalse(session._frame_unchanged(frame, 10.0 + session.cfg.static_max_age))  # periodic re-check
 
 
+class TestHeadsetCameraRoute(unittest.TestCase):
+    def test_parse_bluetoothctl_devices_and_info(self):
+        from gigi.hardware.headset import parse_devices, parse_info
+
+        devs = parse_devices("Device AA:BB:CC:DD:EE:01 Nithish's AirPods Pro\nDevice 11:22:33:44:55:66 MacBook\n"
+                             "[NEW] Device AA:BB:CC:DD:EE:01 Nithish's AirPods Pro")
+        self.assertEqual([d["mac"] for d in devs], ["AA:BB:CC:DD:EE:01", "11:22:33:44:55:66"])
+        info = parse_info("Device AA:BB:CC:DD:EE:01 (public)\n\tName: AirPods Pro\n\tIcon: audio-headphones\n"
+                          "\tPaired: yes\n\tTrusted: yes\n\tConnected: no\n"
+                          "\tUUID: Audio Sink                (0000110b-0000-1000-8000-00805f9b34fb)\n"
+                          "\tUUID: Handsfree                 (0000111e-0000-1000-8000-00805f9b34fb)")
+        self.assertTrue(info["paired"])
+        self.assertFalse(info["connected"])
+        self.assertTrue(info["audio"])
+        laptop = parse_info("\tName: MacBook\n\tIcon: computer\n\tPaired: yes")
+        self.assertFalse(laptop["audio"])
+
+    def test_alsa_conf_and_state(self):
+        import gigi.hardware.headset as hs
+
+        conf = hs.alsa_conf_text("AA:BB:CC:DD:EE:01", "talk")
+        self.assertIn('device "AA:BB:CC:DD:EE:01"', conf)
+        self.assertIn('profile "sco"', conf)
+        self.assertIn('profile "a2dp"', hs.alsa_conf_text("AA:BB:CC:DD:EE:01", "listen"))
+        self.assertIn("pcm.guider_headset", conf)
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        try:
+            self.assertIsNone(hs.active())
+            hs.save_state({"mac": "AA:BB:CC:DD:EE:01", "mode": "talk", "mirror": False, "enabled": True})
+            self.assertEqual(hs.active()["mac"], "AA:BB:CC:DD:EE:01")
+            self.assertTrue(hs.speaker_muted())
+            self.assertEqual(hs.output_device(hs.active()), "bluealsa:DEV=AA:BB:CC:DD:EE:01,PROFILE=sco")
+            self.assertFalse(hs.valid_mac("not-a-mac"))
+            self.assertFalse(hs.connect("bad")["ok"])
+        finally:
+            del os.environ["GIGI_HEADSET_DIR"]
+
+    def test_speech_hook_mirrors_and_mutes(self):
+        import ast
+        import types
+        import gigi.hardware.headset as hs
+
+        # speech.py needs TTS packages that may be missing here; load just the helper.
+        src = (PROJECT_ROOT / "src/gigi/expression/speech.py").read_text()
+        fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "_route_to_headset")
+        speech = types.SimpleNamespace()
+        ns = {"Any": object}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), "speech.py", "exec"), ns)
+        speech._route_to_headset = ns["_route_to_headset"]
+
+        class Sound:
+            volume = None
+
+            def set_volume(self, v):
+                Sound.volume = v
+
+        calls = []
+        saved = (hs.speaker_muted, hs.mirror_play)
+        hs.mirror_play = lambda f: calls.append(f) or True
+        try:
+            hs.speaker_muted = lambda: True
+            speech._route_to_headset(Sound(), "/tmp/x.wav")
+            self.assertEqual((calls, Sound.volume), (["/tmp/x.wav"], 0.0))
+            hs.speaker_muted = lambda: False
+            speech._route_to_headset(Sound(), "/tmp/y.wav")
+            self.assertEqual(Sound.volume, 1.0)
+            hs.mirror_play = lambda f: (_ for _ in ()).throw(RuntimeError("boom"))
+            speech._route_to_headset(Sound(), "/tmp/z.wav")   # never raises
+        finally:
+            hs.speaker_muted, hs.mirror_play = saved
+
+    def test_route_summary(self):
+        from gigi.guide.navigator import summarize_route
+
+        r = summarize_route([
+            {"t": 0, "phase": "searching", "direction": "", "distance": ""},
+            {"t": 2, "phase": "guiding", "direction": "left", "distance": "far"},
+            {"t": 4, "phase": "guiding", "direction": "straight", "distance": "far"},
+            {"t": 6, "phase": "guiding", "direction": "straight", "distance": "far"},
+            {"t": 9, "phase": "guiding", "direction": "straight", "distance": "near"},
+        ], end_t=12, target="door")
+        texts = [s["instruction"] for s in r["steps"]]
+        self.assertEqual(texts, ["Looking around for the target", "Turn left", "Walk straight ahead",
+                                 "A few small steps forward", "Arrived at the door"])
+        self.assertEqual(r["steps"][2]["seconds"], 5.0)   # merged 4->6->9
+        self.assertEqual(r["seconds"], 12)
+        self.assertGreater(len(r["points"]), 2)
+        self.assertLess(r["points"][1][0], 0)            # first move went left
+
+    def test_session_records_route_and_streams_camera_on_request(self):
+        frames = [[det("door", 0.8, 0.5, 0.1, 0.2)]] * 2 + [[det("door", 0.5, 0.5, 0.5, 0.6)]] * 4
+        buf = io.StringIO()
+        session, sio = make_session(frames, replies=["take me to the door"])
+        session.reporter.stream = buf
+        session.start()
+        session.tick()
+        frame = np.full((H, W, 3), 90, dtype=np.uint8)
+        self.assertFalse(session._maybe_send_frame(frame, 100.0))          # camera off by default
+        session.handle_control({"action": "camera", "enabled": True, "interval": 1})
+        self.assertTrue(session._maybe_send_frame(frame, 100.0))
+        self.assertFalse(session._maybe_send_frame(frame, 100.3))          # rate limited
+        for _ in range(6):
+            session.step_perception_once()
+            session.tick()
+        events = [parse_event_line(l) for l in buf.getvalue().splitlines()]
+        kinds = [e["event"] for e in events if e]
+        self.assertIn("frame", kinds)
+        self.assertIn("route", kinds)
+        route = [e for e in events if e and e["event"] == "route"][0]
+        self.assertEqual(route["target"], "door")
+        self.assertTrue(route["steps"][-1]["instruction"].startswith("Arrived"))
+        frame_ev = [e for e in events if e and e["event"] == "frame"][0]
+        import base64
+        self.assertTrue(base64.b64decode(frame_ev["jpeg"]).startswith(b"\xff\xd8"))  # JPEG
+        session.publish(force=True)
+        status = json.loads((Path(_TMP) / "status_test.json").read_text())
+        self.assertNotIn("frame", [e["event"] for e in status["events"]])  # never stored
+        self.assertIsNotNone(status["route"])
+        session.shutdown()
+
+    def test_daemon_headset_status_command(self):
+        import gigi.core.daemon as daemon
+
+        sent = []
+        original = daemon.send_to_active_client
+        daemon.send_to_active_client = sent.append
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        try:
+            daemon.process_command_line(json.dumps({"command": "headset_status"}))
+            self.assertEqual(sent[-1]["status"], "headset_status")
+            self.assertIn("installed", sent[-1]["headset"])
+            daemon.process_command_line(json.dumps({"command": "headset_set", "mode": "listen"}))
+            self.assertEqual(sent[-1]["status"], "headset_result")
+            self.assertFalse(sent[-1]["ok"])     # nothing connected yet
+        finally:
+            daemon.send_to_active_client = original
+            del os.environ["GIGI_HEADSET_DIR"]
+
+
 class TestDialogue(unittest.TestCase):
     def test_intents(self):
         cases = {

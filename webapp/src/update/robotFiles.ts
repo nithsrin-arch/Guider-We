@@ -20,6 +20,8 @@ import f12 from '../../../src/gigi/guide/session.py?raw';
 import f13 from '../../../tests/test_guide_mode.py?raw';
 import f14 from '../../../tools/train_guide_vision.py?raw';
 import f15 from '../../../src/gigi/expression/gesture_definitions.py?raw';
+import f16 from '../../../src/gigi/hardware/headset.py?raw';
+import f17 from '../../../src/gigi/expression/speech.py?raw';
 
 export interface RobotFile {
   path: string;
@@ -43,4 +45,6 @@ export const ROBOT_UPDATE_FILES: RobotFile[] = [
   { path: 'tests/test_guide_mode.py', content: f13 },
   { path: 'tools/train_guide_vision.py', content: f14 },
   { path: 'src/gigi/expression/gesture_definitions.py', content: f15 },
+  { path: 'src/gigi/hardware/headset.py', content: f16 },
+  { path: 'src/gigi/expression/speech.py', content: f17 },
 ];

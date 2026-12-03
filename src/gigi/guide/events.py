@@ -42,7 +42,7 @@ class EventReporter:
     def emit(self, event: str, **data: Any) -> dict[str, Any]:
         payload = {"event": event, "t": round(time.time(), 2), **data}
         with self._lock:
-            if event != "status":
+            if event not in ("status", "frame"):   # frames are large; never kept in status.json
                 self.recent.append(payload)
             try:
                 self.stream.write(EVENT_PREFIX + json.dumps(payload, default=str) + "\n")
