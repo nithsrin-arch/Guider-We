@@ -648,16 +648,27 @@ export const GuideView: React.FC<GuideViewProps> = ({
           {headsetStatus?.installed && (
             <View style={{ marginTop: 12, padding: 12, borderRadius: 12, backgroundColor: '#FAF6FF', borderWidth: 1.5, borderColor: '#E9D8FA' }}>
               <Text style={styles.inputLabel}>🔊 Test sound & volume</Text>
-              {!(headsetStatus?.mac && headsetStatus?.enabled) && (
+              {!(headsetStatus?.mac && (headsetStatus?.connected || headsetStatus?.enabled)) && (
                 <Text style={[g.small, { color: '#B25E00', fontWeight: '700' }]}>
                   Connect your AirPods first (Scan → Connect below); then these work.
                 </Text>
               )}
+              {headsetStatus?.mac && (
+                <View style={[g.row, { justifyContent: 'space-between' }]}>
+                  <Text style={[g.small, { flex: 1, marginTop: 0, fontWeight: '700', color: headsetStatus?.enabled ? '#1F9D6B' : '#B25E00' }]}>
+                    {headsetStatus?.enabled
+                      ? '🎧 Robot speech is playing on the AirPods.'
+                      : '🎧 AirPods sound is OFF for robot speech – turn it on to hear the robot.'}
+                  </Text>
+                  <Btn label={headsetStatus?.enabled ? 'Turn off' : '▶ Turn on'} color={headsetStatus?.enabled ? '#7A7790' : '#1F9D6B'}
+                    onPress={() => onHeadsetSet && onHeadsetSet({ enabled: !headsetStatus?.enabled })} off={!!headsetBusy} />
+                </View>
+              )}
               <VolumeBar value={headsetVolume} onChange={changeVolume}
-                disabled={!!headsetBusy || !(headsetStatus?.mac && headsetStatus?.enabled)} />
+                disabled={!!headsetBusy || !headsetStatus?.mac} />
               <View style={g.row}>
                 <Btn label={headsetBusy === 'test' ? 'Playing…' : '🔊 Play test sound'} color="#B04BE0"
-                  onPress={onHeadsetTest} off={!!headsetBusy || !onHeadsetTest || !(headsetStatus?.mac && headsetStatus?.enabled)} flex />
+                  onPress={onHeadsetTest} off={!!headsetBusy || !onHeadsetTest || !(headsetStatus?.mac && (headsetStatus?.connected || headsetStatus?.enabled))} flex />
               </View>
               <Text style={g.small}>
                 Plays a short chime on the AirPods only (not the robot speaker). If you hear nothing: check the AirPods are in

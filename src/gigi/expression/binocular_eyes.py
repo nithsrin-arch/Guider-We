@@ -62,6 +62,19 @@ class BinocularEyes:
     def blink(self, duration: float = 0.18) -> None:
         self._blink_until = time.time() + duration
 
+    # Face sprite animation names -> eye movement, so existing activities that
+    # play "look_left", "blink", ... keep their expressions with these eyes.
+    SEQUENCE_GAZE = {"look_left": (-0.8, 0.0), "look_right": (0.8, 0.0),
+                     "look_up": (0.0, -0.7), "look_down": (0.0, 0.7)}
+    # ("idle" is ignored: talking animations play it constantly and it would
+    # undo the gaze set by guide mode.)
+
+    def play_sequence(self, name: str) -> None:
+        if name == "blink":
+            self.blink()
+        elif name in self.SEQUENCE_GAZE:
+            self.look(*self.SEQUENCE_GAZE[name])
+
     # -- animation -------------------------------------------------------------
     def step(self, now: float | None = None) -> bool:
         """Advance gaze and blink; returns True if the picture changed."""

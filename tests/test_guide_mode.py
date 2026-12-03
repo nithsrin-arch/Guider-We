@@ -714,6 +714,101 @@ class TestBinocularEyes(unittest.TestCase):
         session.shutdown()
 
 
+class TestMotorsHeadsetEyesFixes(unittest.TestCase):
+    def test_guide_mode_keeps_motors_quiet(self):
+        from gigi.guide.session import quiet_motors
+
+        class Mv:
+            released = 0
+
+            def release(self):
+                Mv.released += 1
+
+        robot = type("R", (), {})()
+        robot.movement = Mv()
+        robot.lookat_person = lambda name: True
+        quiet_motors(robot)
+        self.assertTrue(robot.disable_face_tracking)       # no torso/neck face tracking while listening
+        self.assertFalse(robot.lookat_person("anyone"))    # no turning toward a speaker
+        self.assertEqual(Mv.released, 1)                   # holding current released
+
+    def test_arm_released_after_pat(self):
+        class Mv:
+            is_calibrated = True
+            released = 0
+
+            def move_sequence(self, seq):
+                pass
+
+            def release(self):
+                Mv.released += 1
+
+        HandFeedback(Mv()).tap(wait=True)
+        self.assertEqual(Mv.released, 1)
+
+    def test_test_sound_allowed_when_connected_but_off(self):
+        import gigi.hardware.headset as hs
+
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        saved = (hs.bluealsa_running, hs.shutil.which, hs._play)
+        played = []
+
+        class Proc:
+            returncode = 0
+
+            def communicate(self, timeout=None):
+                return b"", b""
+
+        try:
+            hs.save_state({"mac": "AA:BB:CC:DD:EE:01", "mode": "talk", "enabled": False})
+            hs.bluealsa_running = lambda: True
+            hs.shutil.which = lambda name: "/usr/bin/" + name
+            hs._play = lambda st, path: played.append(st["mac"]) or Proc()
+            self.assertTrue(hs.test_sound()["ok"])
+            self.assertEqual(played, ["AA:BB:CC:DD:EE:01"])
+        finally:
+            hs.bluealsa_running, hs.shutil.which, hs._play = saved
+            del os.environ["GIGI_HEADSET_DIR"]
+
+    def test_robots_and_computers_are_not_headsets(self):
+        from gigi.hardware.headset import parse_info
+
+        self.assertFalse(parse_info("\tName: gigi-220\n\tIcon: audio-card\n"
+                                    "\tUUID: Audio Sink (0000110b-0000-1000-8000-00805f9b34fb)")["audio"])
+        self.assertFalse(parse_info("\tName: JACKASS\n\tIcon: computer")["audio"])
+        self.assertTrue(parse_info("\tName: Nithish Sriram's AirPods\n")["audio"])
+        self.assertTrue(parse_info("\tName: WH-1000XM4\n\tIcon: audio-headphones")["audio"])
+
+    def test_eyes_follow_activity_animations_but_not_idle(self):
+        import runpy
+
+        mod = runpy.run_path(str(PROJECT_ROOT / "src/gigi/expression/binocular_eyes.py"))
+        eyes = mod["BinocularEyes"]()
+        eyes.look(0.3, 0.2)
+        eyes.play_sequence("idle")
+        self.assertEqual(eyes.target, (0.3, 0.2))          # talking's "idle" keeps the gaze
+        eyes.play_sequence("look_left")
+        self.assertLess(eyes.target[0], 0)
+        eyes.play_sequence("blink")
+        self.assertGreater(eyes._blink_until, 0)
+
+    def test_every_face_gets_binocular_eyes(self):
+        src = (PROJECT_ROOT / "src/gigi/expression/face_display.py").read_text()
+        self.assertIn("BinocularEyes().attach(self)", src)
+        self.assertIn("eyes.play_sequence(", src)
+        self.assertIn("GIGI_BINOCULAR_EYES", src)
+
+    def test_guide_io_reuses_face_eyes(self):
+        from gigi.guide.session import GigiRobotIO
+
+        existing = object()
+        face = type("F", (), {"binocular_eyes": existing})()
+        robot = type("R", (), {"face": face, "vision": None, "movement": None})()
+        io_ = GigiRobotIO(robot)
+        self.assertIs(io_.eyes, existing)
+        self.assertFalse(io_._own_eyes)
+
+
 class TestDialogue(unittest.TestCase):
     def test_intents(self):
         cases = {

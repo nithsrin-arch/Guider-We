@@ -278,6 +278,17 @@ class Face:
             # Optional feedback artwork must not prevent face startup.
             print(f"[Face] Error loading visual feedback icons: {e}")
 
+        # Guider-We binocular eyes on every face (set GIGI_BINOCULAR_EYES=0 to
+        # keep the original sprite eyes).
+        self.binocular_eyes = None
+        if os.environ.get("GIGI_BINOCULAR_EYES", "1").strip().lower() not in ("0", "false", "no", "off"):
+            try:
+                from gigi.expression.binocular_eyes import BinocularEyes
+
+                BinocularEyes().attach(self)
+            except Exception as e:
+                print(f"[Face] Binocular eyes not available: {e}")
+
         # Render immediately rather than leaving a black startup window.
         idle_face = {part: ("idle", "1") for part in global_parts}
         face_image = self.set_face(idle_face)
@@ -923,6 +934,15 @@ class Face:
         """
         if not math.isfinite(delay) or delay <= 0:
             raise ValueError("delay must be finite and greater than zero")
+
+        # Binocular eyes follow the activity's eye animations (blink / look_*).
+        eyes = getattr(self, "binocular_eyes", None)
+        eye_seq = parts_selected.get("Eyes") if hasattr(parts_selected, "get") else None
+        if eyes is not None and eye_seq:
+            try:
+                eyes.play_sequence(str(eye_seq[0]))
+            except Exception:
+                pass
         if start_time is not None and not math.isfinite(start_time):
             raise ValueError("start_time must be finite")
 

@@ -334,7 +334,10 @@ the AirPods share one radio, so audio can occasionally stutter.
 
 ## Binocular eyes on the face screen
 
-In Guide Mode the face shows **two eyes that look at what the camera sees**:
+The face now always shows **binocular eyes** (every activity and the idle
+face; set `GIGI_BINOCULAR_EYES=0` for the old sprite eyes). Activities'
+blink / look-left / look-right animations move them. In Guide Mode they **look
+at what the camera sees**:
 the destination when it is in view, otherwise the nearest hazard (vehicle,
 stop sign, stairs …), then a person, then the biggest object; with nothing in
 view they drift gently. They blink on their own. The eyes are drawn over the
@@ -342,6 +345,14 @@ eye area of the normal face (`src/gigi/expression/binocular_eyes.py`, hooked
 into `Face.display_face`), so the mouth and talking animation are unchanged.
 Settings: `eyes_enabled` (on), `eyes_flip` (swap left/right if they look the
 wrong way for how your camera is mounted).
+
+## Motors in Guide Mode
+
+Only the right-hand pat/tap moves a motor. The original robot code moves the
+torso and neck on its own while listening (face tracking, turning toward a
+recognised speaker) and homes all servos twice at start-up; Guide Mode turns
+that off, homes once, and releases the servos (no holding current) after
+start-up and after every pat/tap.
 
 ## Live camera and route
 

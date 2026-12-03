@@ -93,6 +93,14 @@ class HandFeedback:
                     self.movement.move_sequence(seq)
                 except Exception as exc:
                     logger.error("Hand %s failed: %s", kind, exc)
+                finally:
+                    # Let the servos go limp again: no holding current between taps.
+                    release = getattr(self.movement, "release", None)
+                    if callable(release):
+                        try:
+                            release()
+                        except Exception:
+                            pass
 
             self._thread = threading.Thread(target=_run, name=f"hand-{kind}", daemon=True)
             self._thread.start()

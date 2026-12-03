@@ -41,7 +41,7 @@ ALSA_CONF = Path(os.environ.get("GIGI_HEADSET_ALSA_CONF", "/etc/alsa/conf.d/60-g
 ALSA_DEVICE = "guider_headset"
 PROFILES = {"talk": "sco", "listen": "a2dp"}
 MAC_RE = re.compile(r"^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$")
-AUDIO_ICONS = ("audio-headset", "audio-headphones", "audio-card", "audio-speakers")
+AUDIO_ICONS = ("audio-headset", "audio-headphones")
 AUDIO_UUID_HINTS = ("0000110b", "0000111e", "00001108")  # A2DP sink, HFP, HSP
 
 _state_cache: dict[str, Any] = {"mtime": None, "data": None}
@@ -228,9 +228,13 @@ def parse_info(text: str) -> dict[str, Any]:
             m = re.search(r"\(([0-9a-fA-F-]{8,})\)", value)
             info["uuids"].append((m.group(1) if m else value).lower())
     icon = str(info.get("icon", ""))
-    info["audio"] = icon.startswith(AUDIO_ICONS) or any(
-        u.startswith(h) for u in info["uuids"] for h in AUDIO_UUID_HINTS
-    ) or "airpods" in str(info.get("name", "")).lower()
+    name = str(info.get("name", "")).lower()
+    looks_like_headset = any(k in name for k in ("airpods", "buds", "headphone", "headset", "earbud", "beats"))
+    is_robot_or_computer = name.startswith("gigi-") or icon.startswith(("computer", "phone"))
+    info["audio"] = (not is_robot_or_computer) and (
+        icon.startswith(AUDIO_ICONS) or looks_like_headset
+        or any(u.startswith(h) for u in info["uuids"] for h in AUDIO_UUID_HINTS[:2])   # A2DP sink / HFP
+    )
     return info
 
 
@@ -458,10 +462,18 @@ def make_test_wav(path: str = "/tmp/guider_headset_test.wav") -> str:
 
 
 def test_sound() -> dict[str, Any]:
-    """Play the test chime on the connected headset only (blocking, ~1 s)."""
-    st = active()
-    if st is None:
-        return {"ok": False, "message": "Connect your AirPods first."}
+    """Play the test chime on the connected headset only (blocking, ~1 s).
+
+    Works whenever a headset is known and connected, even if it is switched
+    off for robot speech ("connected · off" in the app).
+    """
+    st = load_state()
+    if not valid_mac(str(st.get("mac", ""))):
+        return {"ok": False, "message": "Connect your AirPods first (Scan → Connect)."}
+    if not bluealsa_running():
+        started = ensure_service()
+        if not started["ok"]:
+            return {"ok": False, "message": started["message"]}
     if shutil.which("aplay") is None:
         return {"ok": False, "message": "aplay is missing on the robot (package alsa-utils)."}
     try:

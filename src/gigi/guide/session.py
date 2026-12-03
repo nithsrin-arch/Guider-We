@@ -210,6 +210,31 @@ def use_headset_mic(robot_module: Any) -> bool:
         return False
 
 
+def quiet_motors(robot: Any) -> None:
+    """Keep every motor still in guide mode except the right-hand pat/tap.
+
+    The original robot code moves motors on its own while listening: it turns
+    the torso and neck toward the last face the camera saw, and toward a
+    recognised speaker. Guide mode does not want that (and it drains the
+    battery), so both are switched off and the servos' holding current is
+    released after the start-up homing.
+    """
+    try:
+        robot.disable_face_tracking = True
+    except Exception:
+        pass
+    try:
+        robot.lookat_person = lambda *args, **kwargs: False   # no turning toward a speaker
+    except Exception:
+        pass
+    movement = getattr(robot, "movement", None)
+    if movement is not None and hasattr(movement, "release"):
+        try:
+            movement.release()
+        except Exception as exc:
+            logger.warning("Could not release the servos: %s", exc)
+
+
 def build_robot(stt: str = "auto") -> Any:
     """Create the GigiRobot, without hearing if no microphone works.
 
@@ -218,7 +243,6 @@ def build_robot(stt: str = "auto") -> Any:
     the person's words can be typed in the app instead.
     """
     import gigi.core.robot as robot_module
-    from gigi.hardware.calibration import is_motor_calibrated
 
     headset_mic = use_headset_mic(robot_module)
     if getattr(robot_module, "HAS_HEARING", False) and not headset_mic and not microphone_available():
@@ -237,15 +261,18 @@ def build_robot(stt: str = "auto") -> Any:
                 logger.warning("Could not set up %s speech-to-text (%s); no hearing.", choice, exc)
                 robot_module.HAS_HEARING = False
                 choice = "off"
+    # wakeup=False: Movement() already homes the servos once; a second
+    # "wakeup" homing is not needed (and costs battery).
     try:
-        robot = robot_module.GigiRobot(wakeup=is_motor_calibrated(), activity="Guide Mode")
+        robot = robot_module.GigiRobot(wakeup=False, activity="Guide Mode")
     except Exception as exc:
         if not getattr(robot_module, "HAS_HEARING", False):
             raise
         logger.warning("Robot start failed (%s) - retrying without the microphone.", exc)
         robot_module.HAS_HEARING = False
         choice = "off"
-        robot = robot_module.GigiRobot(wakeup=is_motor_calibrated(), activity="Guide Mode")
+        robot = robot_module.GigiRobot(wakeup=False, activity="Guide Mode")
+    quiet_motors(robot)
     hearing = getattr(robot, "hearing", None)
     if hearing is not None and choice == "vosk":
         # The original Vosk setup only listens for "yes"/"no"; give it the
@@ -268,16 +295,23 @@ class GigiRobotIO(GuideIO):
     def __init__(self, robot: Any = None, stt: str = "auto", eyes: bool = True) -> None:
         if robot is None:
             robot = build_robot(stt)
+        else:
+            quiet_motors(robot)
         self.robot = robot
         self.eyes: Any = None
+        self._own_eyes = False
         face = getattr(robot, "face", None)
         if eyes and face is not None:
-            try:
-                from gigi.expression.binocular_eyes import BinocularEyes
+            # The face normally has binocular eyes already; reuse them.
+            self.eyes = getattr(face, "binocular_eyes", None)
+            if self.eyes is None:
+                try:
+                    from gigi.expression.binocular_eyes import BinocularEyes
 
-                self.eyes = BinocularEyes().attach(face)
-            except Exception as exc:
-                logger.warning("Binocular eyes not available: %s", exc)
+                    self.eyes = BinocularEyes().attach(face)
+                    self._own_eyes = True
+                except Exception as exc:
+                    logger.warning("Binocular eyes not available: %s", exc)
         self.hearing_available = bool(getattr(robot, "hearing", None))
         self.movement = getattr(robot, "movement", None)
         self._own_vision = False
@@ -340,7 +374,7 @@ class GigiRobotIO(GuideIO):
         time.sleep(seconds)
 
     def close(self) -> None:
-        if self.eyes is not None:
+        if self.eyes is not None and self._own_eyes:
             try:
                 self.eyes.detach()
             except Exception:
