@@ -470,9 +470,62 @@ class TestHeadsetCameraRoute(unittest.TestCase):
             hs.save_state({"mac": "AA:BB:CC:DD:EE:01", "mode": "talk", "mirror": False, "enabled": True})
             self.assertEqual(hs.active()["mac"], "AA:BB:CC:DD:EE:01")
             self.assertTrue(hs.speaker_muted())
-            self.assertEqual(hs.output_device(hs.active()), "bluealsa:DEV=AA:BB:CC:DD:EE:01,PROFILE=sco")
+            self.assertEqual(hs.output_device(hs.active()), "plug:'bluealsa:DEV=AA:BB:CC:DD:EE:01,PROFILE=sco'")
             self.assertFalse(hs.valid_mac("not-a-mac"))
             self.assertFalse(hs.connect("bad")["ok"])
+        finally:
+            del os.environ["GIGI_HEADSET_DIR"]
+
+    def test_ensure_service_creates_unit_when_package_has_none(self):
+        import gigi.hardware.headset as hs
+
+        root = Path(tempfile.mkdtemp())
+        (root / "etc/systemd/system/bluealsa.service.d").mkdir(parents=True)   # leftover from a failed try
+        saved = (hs.SYSTEMD_ROOT, hs.shutil.which, hs._run, hs.bluealsa_running)
+        ran = []
+        hs.SYSTEMD_ROOT = root
+        hs.shutil.which = lambda name: "/usr/bin/bluealsa" if name == "bluealsa" else None
+        hs._run = lambda args, timeout=30.0: ran.append(args) or (0, "")
+        hs.bluealsa_running = lambda: True
+        try:
+            self.assertTrue(hs.ensure_service()["ok"])
+            unit = (root / "etc/systemd/system/bluealsa.service").read_text()
+            self.assertIn("ExecStart=/usr/bin/bluealsa -p a2dp-source -p hfp-ag -p hsp-ag", unit)
+            self.assertIn("WantedBy=bluetooth.target", unit)
+            self.assertFalse((root / "etc/systemd/system/bluealsa.service.d").exists())
+            self.assertIn(["systemctl", "restart", "bluealsa"], ran)
+            # Packaged unit present -> only a drop-in.
+            (root / "usr/lib/systemd/system").mkdir(parents=True)
+            (root / "usr/lib/systemd/system/bluealsa.service").write_text("[Unit]\n")
+            (root / "etc/systemd/system/bluealsa.service").unlink()
+            self.assertTrue(hs.ensure_service()["ok"])
+            self.assertIn("hfp-ag", (root / "etc/systemd/system/bluealsa.service.d/guider-headset.conf").read_text())
+        finally:
+            hs.SYSTEMD_ROOT, hs.shutil.which, hs._run, hs.bluealsa_running = saved
+
+    def test_headset_volume_test_sound_and_converter(self):
+        import wave
+        import gigi.hardware.headset as hs
+
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        try:
+            self.assertFalse(hs.test_sound()["ok"])                     # nothing connected
+            hs.save_state({"mac": "AA:BB:CC:DD:EE:01", "mode": "talk", "enabled": True})
+            self.assertEqual(hs.get_volume(), hs.DEFAULT_VOLUME)
+            self.assertTrue(hs.update(volume=150)["ok"])
+            self.assertEqual(hs.get_volume(), 100)                      # clamped
+            hs.update(volume=50)
+            self.assertEqual(hs.status()["volume"], 50)
+            self.assertTrue(hs.output_device(hs.active()).startswith("plug:'bluealsa:DEV=AA:BB:CC:DD:EE:01"))
+            chime = hs.make_test_wav(str(Path(tempfile.mkdtemp()) / "t.wav"))
+            half = hs.scaled_wav(chime, 50)
+
+            def peak(path):
+                with wave.open(path) as w:
+                    return int(np.abs(np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")).max())
+
+            self.assertAlmostEqual(peak(half) / peak(chime), 0.5, places=2)
+            self.assertEqual(hs.scaled_wav(chime, 100), chime)
         finally:
             del os.environ["GIGI_HEADSET_DIR"]
 

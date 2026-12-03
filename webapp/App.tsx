@@ -2612,6 +2612,11 @@ function AppContent({
   const handleHeadsetSet = (patch: Record<string, any>) => {
     sendJsonCommand({ command: 'headset_set', ...patch });
   };
+  const handleHeadsetTest = () => {
+    setHeadsetBusy('test');
+    setHeadsetMessage('Playing a test sound on the AirPods…');
+    sendJsonCommand({ command: 'headset_test' });
+  };
   const handleHeadsetDisconnect = () => {
     setHeadsetBusy('disconnect');
     sendJsonCommand({ command: 'headset_disconnect' });
@@ -3607,6 +3612,7 @@ Conform strictly to JSON state machine specification:
           onHeadsetConnect={handleHeadsetConnect}
           onHeadsetSet={handleHeadsetSet}
           onHeadsetDisconnect={handleHeadsetDisconnect}
+          onHeadsetTest={handleHeadsetTest}
           onHeadsetRefresh={handleHeadsetRefresh}
         />
       ) : (

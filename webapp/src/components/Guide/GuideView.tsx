@@ -63,7 +63,34 @@ export interface GuideViewProps {
   onHeadsetSet?: (patch: Record<string, any>) => void;
   onHeadsetDisconnect?: () => void;
   onHeadsetRefresh?: () => void;
+  onHeadsetTest?: () => void;
 }
+
+/** 0-100 % volume control: − / tappable 10-step bar / +. */
+const VolumeBar: React.FC<{ value: number; onChange: (v: number) => void; disabled?: boolean }> = ({ value, onChange, disabled }) => {
+  const steps = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+  const set = (v: number) => !disabled && onChange(Math.max(0, Math.min(100, v)));
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6, opacity: disabled ? 0.45 : 1 } as any}>
+      <TouchableOpacity onPress={() => set(value - 10)} accessibilityRole="button" accessibilityLabel="Volume down"
+        style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: '#ECE8FF', alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 18, fontWeight: '800', color: '#5E43F3' }}>−</Text>
+      </TouchableOpacity>
+      <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 3, flex: 1, height: 30 } as any}
+        accessibilityRole="adjustable" accessibilityLabel={`Volume ${value} percent`}>
+        {steps.map((st) => (
+          <TouchableOpacity key={st} onPress={() => set(st)} style={{ flex: 1, height: 8 + st * 0.22, borderRadius: 3,
+            backgroundColor: st <= value ? '#B04BE0' : '#E2DFF0' }} accessibilityLabel={`Set volume to ${st}%`} />
+        ))}
+      </View>
+      <TouchableOpacity onPress={() => set(value + 10)} accessibilityRole="button" accessibilityLabel="Volume up"
+        style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: '#ECE8FF', alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 18, fontWeight: '800', color: '#5E43F3' }}>+</Text>
+      </TouchableOpacity>
+      <Text style={{ width: 46, textAlign: 'right', fontWeight: '800', color: '#2A2738' }}>{value}%</Text>
+    </View>
+  );
+};
 
 /** Rough top-down sketch of the route (no odometry): dots along the path. */
 const RouteSketch: React.FC<{ points: number[][] }> = ({ points }) => {
@@ -162,9 +189,18 @@ export const GuideView: React.FC<GuideViewProps> = ({
   onHeadsetSet,
   onHeadsetDisconnect,
   onHeadsetRefresh,
+  onHeadsetTest,
 }) => {
   const [headsetMode, setHeadsetMode] = useState<'talk' | 'listen'>('talk');
   const [headsetMirror, setHeadsetMirror] = useState(true);
+  const [headsetVolume, setHeadsetVolume] = useState<number>(80);
+  useEffect(() => {
+    if (typeof headsetStatus?.volume === 'number') setHeadsetVolume(headsetStatus.volume);
+  }, [headsetStatus?.volume]);
+  const changeVolume = (v: number) => {
+    setHeadsetVolume(v);
+    onHeadsetSet && onHeadsetSet({ volume: v });
+  };
   const connected = connectionStatus === 'connected';
   const [targetText, setTargetText] = useState('');
   const [talkText, setTalkText] = useState('');
@@ -590,6 +626,20 @@ export const GuideView: React.FC<GuideViewProps> = ({
             )}
             <Btn label="↻" color="#A3A0BA" onPress={onHeadsetRefresh} />
           </View>
+          {headsetStatus?.mac && headsetStatus?.enabled && (
+            <View style={{ marginTop: 12, padding: 12, borderRadius: 12, backgroundColor: '#FAF6FF', borderWidth: 1.5, borderColor: '#E9D8FA' }}>
+              <Text style={styles.inputLabel}>AirPods volume (robot speech on the AirPods)</Text>
+              <VolumeBar value={headsetVolume} onChange={changeVolume} disabled={!!headsetBusy} />
+              <View style={g.row}>
+                <Btn label={headsetBusy === 'test' ? 'Playing…' : '🔊 Play test sound'} color="#B04BE0"
+                  onPress={onHeadsetTest} off={!!headsetBusy || !onHeadsetTest} flex />
+              </View>
+              <Text style={g.small}>
+                Plays a short chime on the AirPods only (not the robot speaker). If you hear nothing: check the AirPods are in
+                your ears, press ↻, and if it shows “not connected” press Connect again.
+              </Text>
+            </View>
+          )}
           {headsetDevices.map((d: any) => (
             <View key={d.mac} style={[g.row, { justifyContent: 'space-between' }]}>
               <Text style={[g.det, { flex: 1 }]}>🎧 {d.name} ({d.mac}){d.connected ? ' · connected' : d.paired ? ' · paired' : ''}</Text>

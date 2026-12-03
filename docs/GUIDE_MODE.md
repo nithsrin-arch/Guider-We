@@ -313,6 +313,9 @@ The robot plays sound straight to ALSA, so Bluetooth audio goes through
    robot's microphone. *Also play on robot speaker* plays speech on both.
 4. **Start Guide Mode after connecting** so it listens through the AirPods
    microphone.
+5. **Test and adjust** – **🔊 Play test sound** plays a short chime on the
+   AirPods only; the **volume bar** (−/+) sets how loud robot speech is on the
+   AirPods (software volume, saved on the robot, default 80 %).
 
 Robot side: `src/gigi/hardware/headset.py` (pairing via `bluetoothctl`, ALSA
 device `guider_headset` in `/etc/alsa/conf.d/60-guider-headset.conf` –

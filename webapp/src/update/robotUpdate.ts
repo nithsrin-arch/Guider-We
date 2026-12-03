@@ -312,16 +312,8 @@ export async function runHeadsetSupportInstall(deps: RobotUpdateDeps): Promise<b
     }
 
     progress(92, 'Turning on headset (microphone) support…');
-    // Profiles: A2DP for good-quality sound, HFP/HSP for the headset microphone.
-    await must(
-      `B=$(command -v bluealsa) && sudo mkdir -p /etc/systemd/system/bluealsa.service.d && ` +
-        `printf '[Service]\\nExecStart=\\nExecStart=%s -S -p a2dp-source -p hfp-ag -p hsp-ag\\n' "$B" | ` +
-        `sudo tee /etc/systemd/system/bluealsa.service.d/guider-headset.conf >/dev/null && ` +
-        `sudo systemctl daemon-reload && sudo systemctl enable bluealsa >/dev/null 2>&1; ` +
-        `sudo systemctl restart bluealsa && systemctl is-active bluealsa`,
-      'Starting BlueALSA',
-      60000
-    );
+    // Sent base64-encoded to avoid quoting problems; see BLUEALSA_SERVICE_SCRIPT.
+    await must(`echo ${btoa(BLUEALSA_SERVICE_SCRIPT)} | base64 -d | sudo bash`, 'Starting BlueALSA', 90000);
     await runShell(`rm -rf ${STAGE_DIR} ${UPDATE_MARKER}`).catch(() => undefined);
     progress(100, 'AirPods support installed. Now scan and connect your AirPods below.');
     log('AirPods / headset support (BlueALSA) installed on the robot.', 'success');
@@ -332,3 +324,41 @@ export async function runHeadsetSupportInstall(deps: RobotUpdateDeps): Promise<b
     return false;
   }
 }
+
+/**
+ * Make BlueALSA run as a service with the headset profiles
+ * (A2DP for good sound, HFP/HSP for the headset microphone).
+ *
+ * Older Ubuntu releases (e.g. 22.04, common on Orange Pi images) ship BlueALSA
+ * WITHOUT a systemd unit, so "bluealsa.service not found". In that case a
+ * full unit is written; otherwise only a drop-in that sets the profiles.
+ * ${GUIDER_ROOT} is empty on the robot (only used by tests).
+ */
+export const BLUEALSA_SERVICE_SCRIPT = `set -e
+R="\${GUIDER_ROOT:-}"
+B="$(command -v bluealsa || true)"
+[ -n "$B" ] || { echo "bluealsa is not installed"; exit 1; }
+ARGS="-p a2dp-source -p hfp-ag -p hsp-ag"
+if [ -f "$R/lib/systemd/system/bluealsa.service" ] || [ -f "$R/usr/lib/systemd/system/bluealsa.service" ]; then
+  mkdir -p "$R/etc/systemd/system/bluealsa.service.d"
+  printf '[Service]\\nExecStart=\\nExecStart=%s %s\\n' "$B" "$ARGS" > "$R/etc/systemd/system/bluealsa.service.d/guider-headset.conf"
+  echo "Using the packaged bluealsa.service with headset profiles"
+else
+  rm -rf "$R/etc/systemd/system/bluealsa.service.d"
+  mkdir -p "$R/etc/systemd/system"
+  printf '%s\\n' "[Unit]" "Description=BlueALSA Bluetooth audio (Guider-We headset)" \\
+    "Requires=bluetooth.service" "After=bluetooth.service" "" \\
+    "[Service]" "Type=simple" "ExecStart=$B $ARGS" "Restart=on-failure" "RestartSec=3" "" \\
+    "[Install]" "WantedBy=bluetooth.target" > "$R/etc/systemd/system/bluealsa.service"
+  echo "Created bluealsa.service (this BlueALSA version has none)"
+fi
+systemctl daemon-reload
+systemctl enable bluealsa >/dev/null 2>&1 || true
+systemctl restart bluealsa
+sleep 2
+if systemctl is-active --quiet bluealsa; then
+  echo "BlueALSA is running"
+else
+  echo "BlueALSA did not start:"; journalctl -u bluealsa -n 20 --no-pager 2>/dev/null || true; exit 1
+fi
+`;

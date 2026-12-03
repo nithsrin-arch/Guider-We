@@ -1916,7 +1916,8 @@ def handle_headset_command(command: str, msg: dict[str, Any] | None) -> None:
     * ``headset_status`` -> ``{"status": "headset_status", ...}``
     * ``headset_scan`` (``seconds``) -> ``{"status": "headset_scan", "devices": [...]}``
     * ``headset_connect`` (``mac``, ``mode``: talk|listen, ``mirror``: bool)
-    * ``headset_set`` (``mode``/``mirror``/``enabled``), ``headset_disconnect``
+    * ``headset_set`` (``mode``/``mirror``/``enabled``/``volume`` 0-100), ``headset_disconnect``
+    * ``headset_test`` -> plays a short chime on the headset only
     """
     from gigi.hardware import headset
 
@@ -1938,7 +1939,10 @@ def handle_headset_command(command: str, msg: dict[str, Any] | None) -> None:
             mode=msg.get("mode") if isinstance(msg.get("mode"), str) else None,
             mirror=msg.get("mirror") if isinstance(msg.get("mirror"), bool) else None,
             enabled=msg.get("enabled") if isinstance(msg.get("enabled"), bool) else None,
+            volume=msg.get("volume") if isinstance(msg.get("volume"), (int, float)) else None,
         ))
+    elif command == "headset_test":
+        threading.Thread(target=lambda: _reply("headset_result", headset.test_sound()), daemon=True).start()
     elif command == "headset_disconnect":
         threading.Thread(target=lambda: _reply("headset_result", headset.disconnect()), daemon=True).start()
 
@@ -3278,7 +3282,8 @@ def process_command_line(line: str) -> None:
                 "message": f"Failed to save motor calibration: {e}",
             })
 
-    elif command in ("headset_status", "headset_scan", "headset_connect", "headset_set", "headset_disconnect"):
+    elif command in ("headset_status", "headset_scan", "headset_connect", "headset_set", "headset_disconnect",
+                     "headset_test"):
         try:
             handle_headset_command(command, msg if isinstance(msg, dict) else None)
         except Exception as e:

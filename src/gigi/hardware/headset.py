@@ -117,6 +117,54 @@ def bluealsa_running() -> bool:
     return code == 0 and out.strip() == "active"
 
 
+BLUEALSA_ARGS = "-p a2dp-source -p hfp-ag -p hsp-ag"
+SYSTEMD_ROOT = Path(os.environ.get("GIGI_SYSTEMD_ROOT", "/"))
+
+
+def bluealsa_unit_text(binary: str) -> str:
+    return (
+        "[Unit]\nDescription=BlueALSA Bluetooth audio (Guider-We headset)\n"
+        "Requires=bluetooth.service\nAfter=bluetooth.service\n\n"
+        f"[Service]\nType=simple\nExecStart={binary} {BLUEALSA_ARGS}\nRestart=on-failure\nRestartSec=3\n\n"
+        "[Install]\nWantedBy=bluetooth.target\n"
+    )
+
+
+def ensure_service() -> dict[str, Any]:
+    """Make sure BlueALSA runs with the headset profiles (needs root).
+
+    Older Ubuntu releases ship BlueALSA without a systemd unit ("Unit
+    bluealsa.service not found"); then a unit is created. Otherwise a drop-in
+    sets the profiles. The robot daemon runs as root, so this works from the
+    headset commands too.
+    """
+    binary = shutil.which("bluealsa")
+    if not binary:
+        return {"ok": False, "message": "BlueALSA is not installed."}
+    packaged = any((SYSTEMD_ROOT / p).exists() for p in ("lib/systemd/system/bluealsa.service",
+                                                       "usr/lib/systemd/system/bluealsa.service"))
+    etc = SYSTEMD_ROOT / "etc/systemd/system"
+    try:
+        if packaged:
+            (etc / "bluealsa.service.d").mkdir(parents=True, exist_ok=True)
+            (etc / "bluealsa.service.d" / "guider-headset.conf").write_text(
+                f"[Service]\nExecStart=\nExecStart={binary} {BLUEALSA_ARGS}\n", encoding="utf-8")
+        else:
+            shutil.rmtree(etc / "bluealsa.service.d", ignore_errors=True)
+            etc.mkdir(parents=True, exist_ok=True)
+            (etc / "bluealsa.service").write_text(bluealsa_unit_text(binary), encoding="utf-8")
+    except OSError as exc:
+        return {"ok": False, "message": f"Could not write the BlueALSA service: {exc}"}
+    _run(["systemctl", "daemon-reload"], timeout=20)
+    _run(["systemctl", "enable", "bluealsa"], timeout=20)
+    _run(["systemctl", "restart", "bluealsa"], timeout=20)
+    time.sleep(1.5)
+    if bluealsa_running():
+        return {"ok": True, "message": "BlueALSA is running."}
+    _, log = _run(["journalctl", "-u", "bluealsa", "-n", "15", "--no-pager"], timeout=10)
+    return {"ok": False, "message": "BlueALSA did not start. " + log.strip()[-400:]}
+
+
 # --------------------------------------------------------------------------
 # Parsing bluetoothctl output (pure, unit-tested)
 # --------------------------------------------------------------------------
@@ -192,6 +240,7 @@ def status() -> dict[str, Any]:
         "mode": st.get("mode", "talk"),
         "mirror": bool(st.get("mirror", True)),
         "enabled": bool(st.get("enabled", False)),
+        "volume": get_volume(st),
         "connected": False,
     }
     if st.get("mac") and shutil.which("bluetoothctl"):
@@ -230,7 +279,10 @@ def connect(mac: str, mode: str = "talk", mirror: bool = True) -> dict[str, Any]
         mode = "talk"
     if not bluealsa_installed():
         return {"ok": False, "message": "AirPods support (BlueALSA) is not installed yet. Use 'Install AirPods support' first."}
-    _run(["systemctl", "start", "bluealsa"], timeout=15)
+    if not bluealsa_running():
+        started = ensure_service()
+        if not started["ok"]:
+            return {"ok": False, "message": started["message"]}
     code, info_text = btctl("info", mac, timeout=8)
     info = parse_info(info_text) if code == 0 else {}
     log: list[str] = []
@@ -251,12 +303,13 @@ def connect(mac: str, mode: str = "talk", mirror: bool = True) -> dict[str, Any]
         return {"ok": False, "message": f"Connected, but could not write the audio settings: {exc}", "log": log}
     name = parse_info(btctl("info", mac, timeout=8)[1]).get("name", mac)
     save_state({"mac": mac, "name": name, "mode": mode, "mirror": bool(mirror), "enabled": True,
-                "updated": time.time()})
+                "volume": get_volume(), "updated": time.time()})
     return {"ok": True, "message": f"{name} connected ({'microphone + speaker' if mode == 'talk' else 'sound only'}).",
             "log": log}
 
 
-def update(mode: str | None = None, mirror: bool | None = None, enabled: bool | None = None) -> dict[str, Any]:
+def update(mode: str | None = None, mirror: bool | None = None, enabled: bool | None = None,
+           volume: int | None = None) -> dict[str, Any]:
     st = load_state()
     if not st.get("mac"):
         return {"ok": False, "message": "No headset connected yet."}
@@ -270,6 +323,11 @@ def update(mode: str | None = None, mirror: bool | None = None, enabled: bool | 
         st["mirror"] = bool(mirror)
     if enabled is not None:
         st["enabled"] = bool(enabled)
+    if volume is not None:
+        try:
+            st["volume"] = max(0, min(100, int(volume)))
+        except (TypeError, ValueError):
+            return {"ok": False, "message": "Volume must be 0-100."}
     st["updated"] = time.time()
     save_state(st)
     return {"ok": True, "message": "Headset settings saved."}
@@ -297,7 +355,97 @@ def active() -> dict[str, Any] | None:
 
 
 def output_device(st: dict[str, Any]) -> str:
-    return f"bluealsa:DEV={st['mac']},PROFILE={PROFILES.get(st.get('mode', 'talk'), 'sco')}"
+    """ALSA device for the headset, through ALSA's converter.
+
+    Headset links only accept fixed formats (call mode: 8/16 kHz mono; A2DP:
+    44.1/48 kHz stereo). ``plug:`` converts the robot's speech files to
+    whatever the link needs, so they play instead of failing silently.
+    """
+    return f"plug:'bluealsa:DEV={st['mac']},PROFILE={PROFILES.get(st.get('mode', 'talk'), 'sco')}'"
+
+
+DEFAULT_VOLUME = 80
+
+
+def get_volume(st: dict[str, Any] | None = None) -> int:
+    st = st if st is not None else load_state()
+    try:
+        return max(0, min(100, int(st.get("volume", DEFAULT_VOLUME))))
+    except (TypeError, ValueError):
+        return DEFAULT_VOLUME
+
+
+def scaled_wav(wav_path: str, volume: int) -> str:
+    """Return a copy of ``wav_path`` at ``volume`` % (or the original at 100 %).
+
+    Software volume works the same in every headset mode and on every
+    BlueALSA version (hardware volume controls differ between them).
+    """
+    if volume >= 100:
+        return wav_path
+    import wave
+
+    import numpy as np
+
+    with wave.open(wav_path, "rb") as src:
+        params = src.getparams()
+        frames = src.readframes(params.nframes)
+    if params.sampwidth != 2:
+        return wav_path  # only 16-bit PCM is scaled; others play unchanged
+    data = (np.frombuffer(frames, dtype="<i2").astype(np.float32) * (volume / 100.0)).clip(-32768, 32767)
+    out = Path("/tmp") / f"guider_headset_{os.getpid()}_{threading.get_ident()}.wav"
+    with wave.open(str(out), "wb") as dst:
+        dst.setparams(params)
+        dst.writeframes(data.astype("<i2").tobytes())
+    return str(out)
+
+
+def _play(st: dict[str, Any], wav_path: str) -> subprocess.Popen:
+    path = scaled_wav(wav_path, get_volume(st))
+    return subprocess.Popen(["aplay", "-q", "-D", output_device(st), path],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+def make_test_wav(path: str = "/tmp/guider_headset_test.wav") -> str:
+    """A short, friendly three-note chime (16-bit, 48 kHz, mono)."""
+    import math
+    import wave
+
+    import numpy as np
+
+    rate = 48000
+    parts = []
+    for freq in (660.0, 880.0, 1320.0):
+        t = np.arange(int(rate * 0.22)) / rate
+        env = np.minimum(1.0, t / 0.01) * np.exp(-4.0 * t)          # soft attack, decay
+        parts.append(np.sin(2 * math.pi * freq * t) * env * 0.6)
+        parts.append(np.zeros(int(rate * 0.05)))
+    samples = (np.concatenate(parts) * 32767).astype("<i2")
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(samples.tobytes())
+    return path
+
+
+def test_sound() -> dict[str, Any]:
+    """Play the test chime on the connected headset only (blocking, ~1 s)."""
+    st = active()
+    if st is None:
+        return {"ok": False, "message": "Connect your AirPods first."}
+    if shutil.which("aplay") is None:
+        return {"ok": False, "message": "aplay is missing on the robot (package alsa-utils)."}
+    try:
+        proc = _play(st, make_test_wav())
+        _, err = proc.communicate(timeout=15)
+    except Exception as exc:
+        return {"ok": False, "message": f"Test sound failed: {exc}"}
+    if proc.returncode != 0:
+        detail = (err or b"").decode(errors="replace").strip()[-300:]
+        return {"ok": False, "message": "The robot could not play to the AirPods. Make sure they are in your ears "
+                                        f"and connected, then try again. ({detail})"}
+    return {"ok": True, "message": f"Played the test sound at volume {get_volume(st)} %. Did you hear it?"}
 
 
 def mirror_play(wav_path: str) -> bool:
@@ -314,8 +462,7 @@ def mirror_play(wav_path: str) -> bool:
                 else:
                     p.terminate()
                     _mirror_procs.remove(p)
-            proc = subprocess.Popen(["aplay", "-q", "-D", output_device(st), wav_path],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc = _play(st, wav_path)
             _mirror_procs.append(proc)
         return True
     except Exception:
