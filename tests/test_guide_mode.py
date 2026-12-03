@@ -809,6 +809,114 @@ class TestMotorsHeadsetEyesFixes(unittest.TestCase):
         self.assertFalse(io_._own_eyes)
 
 
+class TestHeadsetProfiles(unittest.TestCase):
+    MAC = "EC:46:54:B3:EB:A7"
+
+    def test_parse_pcm_lists(self):
+        from gigi.hardware.headset import parse_pcm_list
+
+        aplay_l = ("bluealsa:DEV=EC:46:54:B3:EB:A7,PROFILE=a2dp,SRV=org.bluealsa\n"
+                   "    Nithish's AirPods, trusted audio-headphones, playback\n"
+                   "bluealsa:DEV=11:22:33:44:55:66,PROFILE=sco,SRV=org.bluealsa\n")
+        self.assertEqual(parse_pcm_list(aplay_l, self.MAC), {"a2dp"})
+        cli = ("/org/bluealsa/hci0/dev_EC_46_54_B3_EB_A7/a2dpsrc/sink\n"
+               "/org/bluealsa/hci0/dev_EC_46_54_B3_EB_A7/hfpag/sink\n"
+               "/org/bluealsa/hci0/dev_EC_46_54_B3_EB_A7/hfpag/source\n")
+        self.assertEqual(parse_pcm_list(cli, self.MAC), {"a2dp", "sco"})
+        self.assertEqual(parse_pcm_list("", self.MAC), set())
+
+    def _patch(self, hs, avail_sequence):
+        seq = list(avail_sequence)
+        calls = {"reconnect": 0}
+        saved = (hs.available_profiles, hs.reconnect, hs.desktop_audio_conflict)
+        hs.available_profiles = lambda mac: seq.pop(0) if len(seq) > 1 else seq[0]
+        hs.reconnect = lambda mac: calls.__setitem__("reconnect", calls["reconnect"] + 1)
+        hs.desktop_audio_conflict = lambda: None
+        return saved, calls
+
+    def _restore(self, hs, saved):
+        hs.available_profiles, hs.reconnect, hs.desktop_audio_conflict = saved
+
+    def test_resolve_profile_reconnects_then_falls_back(self):
+        import gigi.hardware.headset as hs
+
+        st = {"mac": self.MAC, "mode": "talk"}
+        saved, calls = self._patch(hs, [{"sco", "a2dp"}])
+        try:
+            self.assertEqual(hs.resolve_profile(st), ("sco", ""))
+            self.assertEqual(calls["reconnect"], 0)
+        finally:
+            self._restore(hs, saved)
+        saved, calls = self._patch(hs, [set(), {"sco"}])            # missing until reconnect
+        try:
+            self.assertEqual(hs.resolve_profile(st)[0], "sco")
+            self.assertEqual(calls["reconnect"], 1)
+        finally:
+            self._restore(hs, saved)
+        saved, calls = self._patch(hs, [{"a2dp"}])                  # no call audio on this robot
+        try:
+            profile, note = hs.resolve_profile(st)
+            self.assertEqual(profile, "a2dp")
+            self.assertIn("microphone", note)
+        finally:
+            self._restore(hs, saved)
+        saved, calls = self._patch(hs, [set()])                     # nothing at all
+        try:
+            profile, note = hs.resolve_profile(st)
+            self.assertIsNone(profile)
+            self.assertIn("Connect again", note)
+        finally:
+            self._restore(hs, saved)
+        saved, calls = self._patch(hs, [None])                      # cannot list -> just try
+        try:
+            self.assertEqual(hs.resolve_profile(st), ("sco", ""))
+        finally:
+            self._restore(hs, saved)
+
+    def test_test_sound_retries_after_pcm_not_found(self):
+        import gigi.hardware.headset as hs
+
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        results = [b"ALSA lib bluealsa-pcm.c:897:(_snd_pcm_bluealsa_open) Couldn't get BlueALSA PCM: PCM not found", b""]
+
+        class Proc:
+            def __init__(self, err):
+                self.returncode = 1 if err else 0
+                self.err = err
+
+            def communicate(self, timeout=None):
+                return b"", self.err
+
+        saved, calls = self._patch(hs, [None])
+        saved2 = (hs.bluealsa_running, hs.shutil.which, hs._play)
+        try:
+            hs.save_state({"mac": self.MAC, "mode": "talk", "enabled": True})
+            hs.bluealsa_running = lambda: True
+            hs.shutil.which = lambda name: "/usr/bin/" + name
+            hs._play = lambda st, path: Proc(results.pop(0))
+            out = hs.test_sound()
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(calls["reconnect"], 1)
+            self.assertEqual(hs.load_state()["active_profile"], "sco")
+        finally:
+            self._restore(hs, saved)
+            hs.bluealsa_running, hs.shutil.which, hs._play = saved2
+            del os.environ["GIGI_HEADSET_DIR"]
+
+    def test_no_headset_mic_without_call_audio(self):
+        import gigi.hardware.headset as hs
+
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        try:
+            hs.save_state({"mac": self.MAC, "mode": "talk", "enabled": True, "active_profile": "a2dp"})
+            self.assertIsNone(hs.headset_input_index())
+            self.assertIn("PROFILE=a2dp", hs.output_device(hs.active()))
+            hs.update(mode="listen")
+            self.assertNotIn("active_profile", hs.load_state())       # re-checked after a mode change
+        finally:
+            del os.environ["GIGI_HEADSET_DIR"]
+
+
 class TestDialogue(unittest.TestCase):
     def test_intents(self):
         cases = {

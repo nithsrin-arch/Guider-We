@@ -328,16 +328,20 @@ def connect(mac: str, mode: str = "talk", mirror: bool = True) -> dict[str, Any]
     log.append(out.strip()[-200:])
     if code != 0 and "Connection successful" not in out:
         return {"ok": False, "message": "Could not connect. Take the AirPods out of the case (or close and reopen it) and try again.", "log": log}
+    time.sleep(3.0)  # let the audio profiles attach
+    profile, note = resolve_profile({"mac": mac, "mode": mode})
+    if profile is None:
+        return {"ok": False, "message": note, "log": log}
     try:
         ALSA_CONF.parent.mkdir(parents=True, exist_ok=True)
-        ALSA_CONF.write_text(alsa_conf_text(mac, mode), encoding="utf-8")
+        ALSA_CONF.write_text(alsa_conf_text(mac, profile if profile == "a2dp" else mode), encoding="utf-8")
     except OSError as exc:
         return {"ok": False, "message": f"Connected, but could not write the audio settings: {exc}", "log": log}
     name = parse_info(btctl("info", mac, timeout=8)[1]).get("name", mac)
-    save_state({"mac": mac, "name": name, "mode": mode, "mirror": bool(mirror), "enabled": True,
-                "volume": get_volume(), "updated": time.time()})
-    return {"ok": True, "message": f"{name} connected ({'microphone + speaker' if mode == 'talk' else 'sound only'}).",
-            "log": log}
+    save_state({"mac": mac, "name": name, "mode": mode, "active_profile": profile, "mirror": bool(mirror),
+                "enabled": True, "volume": get_volume(), "updated": time.time()})
+    what = "microphone + speaker" if profile == "sco" else "sound only"
+    return {"ok": True, "message": f"{name} connected ({what}). {note}".strip(), "log": log}
 
 
 def update(mode: str | None = None, mirror: bool | None = None, enabled: bool | None = None,
@@ -347,6 +351,7 @@ def update(mode: str | None = None, mirror: bool | None = None, enabled: bool | 
         return {"ok": False, "message": "No headset connected yet."}
     if mode in PROFILES and mode != st.get("mode"):
         st["mode"] = mode
+        st.pop("active_profile", None)   # re-check which audio channel exists for the new mode
         try:
             ALSA_CONF.write_text(alsa_conf_text(st["mac"], mode), encoding="utf-8")
         except OSError as exc:
@@ -386,6 +391,134 @@ def active() -> dict[str, Any] | None:
     return st
 
 
+# --------------------------------------------------------------------------
+# Which audio channels BlueALSA really has for the headset
+# --------------------------------------------------------------------------
+
+def parse_pcm_list(text: str, mac: str) -> set[str]:
+    """Profiles ("a2dp" / "sco") BlueALSA lists for ``mac``.
+
+    Understands ``bluealsa-aplay -L`` (``bluealsa:DEV=..,PROFILE=..``) and
+    ``bluealsactl``/``bluealsa-cli list-pcms`` (``/org/bluealsa/hci0/dev_XX_../a2dpsrc/sink``).
+    """
+    mac = mac.upper()
+    dev_path = "dev_" + mac.replace(":", "_")
+    found: set[str] = set()
+    for line in text.splitlines():
+        line = line.strip()
+        m = re.search(r"DEV=([0-9A-Fa-f:]{17}).*?PROFILE=(\w+)", line)
+        if m and m.group(1).upper() == mac:
+            prof = m.group(2).lower()
+            found.add("a2dp" if prof.startswith("a2dp") else "sco" if prof in ("sco", "hfp", "hsp") else prof)
+            continue
+        if dev_path in line.upper().replace("DEV_", "dev_"):
+            low = line.lower()
+            if "a2dp" in low:
+                found.add("a2dp")
+            if any(k in low for k in ("hfp", "hsp", "sco")):
+                found.add("sco")
+    return found
+
+
+def available_profiles(mac: str) -> set[str] | None:
+    """Audio channels BlueALSA currently has for ``mac`` (None = cannot tell)."""
+    for cmd in (["bluealsactl", "list-pcms"], ["bluealsa-cli", "list-pcms"], ["bluealsa-aplay", "-L"]):
+        if shutil.which(cmd[0]) is None:
+            continue
+        code, out = _run(cmd, timeout=8)
+        if code == 0:
+            return parse_pcm_list(out, mac)
+    return None
+
+
+def desktop_audio_conflict() -> str | None:
+    """'pulseaudio' / 'pipewire' if the desktop sound system is running.
+
+    On desktop images it also claims Bluetooth headphones, leaving BlueALSA
+    without an audio channel ("Couldn't get BlueALSA PCM: PCM not found").
+    """
+    for name in ("pulseaudio", "pipewire"):
+        code, _ = _run(["pgrep", "-x", name], timeout=5)
+        if code == 0:
+            return name
+    return None
+
+
+def free_bluetooth_from_pulseaudio() -> bool:
+    """Unload PulseAudio's Bluetooth modules for each logged-in user (best effort).
+
+    Only Bluetooth audio is affected; the robot speaker keeps working. Lasts
+    until that user's PulseAudio restarts (e.g. next login).
+    """
+    freed = False
+    run_root = Path("/run/user")
+    try:
+        users = [d for d in run_root.iterdir() if (d / "pulse" / "native").exists()]
+    except OSError:
+        users = []
+    for d in users:
+        try:
+            import pwd
+
+            user = pwd.getpwuid(d.stat().st_uid).pw_name
+        except Exception:
+            continue
+        for module in ("module-bluetooth-discover", "module-bluetooth-policy"):
+            code, _ = _run(["runuser", "-u", user, "--", "env", f"XDG_RUNTIME_DIR={d}", "pactl",
+                            "unload-module", module], timeout=10)
+            freed = freed or code == 0
+    return freed
+
+
+def reconnect(mac: str) -> None:
+    """Disconnect and reconnect so the headset attaches to BlueALSA's profiles.
+
+    BlueALSA only offers its headset/audio profiles to devices that connect
+    while it is running; AirPods connected earlier have no BlueALSA audio.
+    """
+    btctl("disconnect", mac, timeout=15)
+    time.sleep(2.0)
+    btctl("connect", mac, timeout=30)
+    time.sleep(4.0)
+
+
+def resolve_profile(st: dict[str, Any], allow_reconnect: bool = True) -> tuple[str | None, str]:
+    """Pick the audio channel to use now; returns (profile or None, note for the user).
+
+    Prefers the chosen mode's profile; reconnects once if BlueALSA lacks it;
+    falls back to the other profile (e.g. A2DP sound when the AirPods' call
+    audio/microphone is not available on this robot).
+    """
+    mac = str(st.get("mac", ""))
+    wanted = PROFILES.get(st.get("mode", "talk"), "sco")
+    other = "a2dp" if wanted == "sco" else "sco"
+    avail = available_profiles(mac)
+    if avail is None:
+        return wanted, ""
+    conflict = None
+    if wanted not in avail and allow_reconnect:
+        conflict = desktop_audio_conflict()
+        if conflict == "pulseaudio":
+            free_bluetooth_from_pulseaudio()
+        reconnect(mac)
+        avail = available_profiles(mac) or set()
+    if wanted in avail:
+        return wanted, ""
+    if other in avail:
+        if wanted == "sco":
+            return other, ("The AirPods' call audio (microphone) is not available on this robot, so sound goes "
+                           "through normal stereo audio (\"Hear only\"); the robot keeps using its own microphone.")
+        return other, "Stereo audio is not available; using the AirPods' call audio instead."
+    hint = ""
+    if conflict == "pipewire":
+        hint = (" The robot's desktop sound system (PipeWire) is running and may be holding the AirPods' audio;"
+                " log out of the robot's desktop session or disable PipeWire's Bluetooth support, then retry.")
+    elif conflict == "pulseaudio":
+        hint = " (PulseAudio's Bluetooth support was switched off for this; if it keeps failing, restart the robot.)"
+    return None, ("BlueALSA has no audio channel for the AirPods. Put them back in the case for 10 seconds, take them "
+                  "out, press Connect again, then test. If it still fails, turn the robot off and on once." + hint)
+
+
 def output_device(st: dict[str, Any]) -> str:
     """ALSA device for the headset, through ALSA's converter.
 
@@ -393,7 +526,8 @@ def output_device(st: dict[str, Any]) -> str:
     44.1/48 kHz stereo). ``plug:`` converts the robot's speech files to
     whatever the link needs, so they play instead of failing silently.
     """
-    return f"plug:'bluealsa:DEV={st['mac']},PROFILE={PROFILES.get(st.get('mode', 'talk'), 'sco')}'"
+    profile = st.get("active_profile") or PROFILES.get(st.get("mode", "talk"), "sco")
+    return f"plug:'bluealsa:DEV={st['mac']},PROFILE={profile}'"
 
 
 DEFAULT_VOLUME = 80
@@ -476,16 +610,31 @@ def test_sound() -> dict[str, Any]:
             return {"ok": False, "message": started["message"]}
     if shutil.which("aplay") is None:
         return {"ok": False, "message": "aplay is missing on the robot (package alsa-utils)."}
-    try:
-        proc = _play(st, make_test_wav())
-        _, err = proc.communicate(timeout=15)
-    except Exception as exc:
-        return {"ok": False, "message": f"Test sound failed: {exc}"}
-    if proc.returncode != 0:
+    wav = make_test_wav()
+    note = ""
+    detail = ""
+    for attempt in range(2):
+        profile, note = resolve_profile(st, allow_reconnect=True)
+        if profile is None:
+            return {"ok": False, "message": note}
+        if profile != st.get("active_profile"):
+            st["active_profile"] = profile
+            save_state(st)
+        try:
+            proc = _play(st, wav)
+            _, err = proc.communicate(timeout=15)
+        except Exception as exc:
+            return {"ok": False, "message": f"Test sound failed: {exc}"}
+        if proc.returncode == 0:
+            what = "call audio" if profile == "sco" else "stereo audio"
+            return {"ok": True, "message": f"Played the test sound ({what}) at volume {get_volume(st)} %. "
+                                           f"Did you hear it? {note}".strip()}
         detail = (err or b"").decode(errors="replace").strip()[-300:]
-        return {"ok": False, "message": "The robot could not play to the AirPods. Make sure they are in your ears "
-                                        f"and connected, then try again. ({detail})"}
-    return {"ok": True, "message": f"Played the test sound at volume {get_volume(st)} %. Did you hear it?"}
+        if "PCM not found" not in detail or attempt == 1:
+            break
+        reconnect(st["mac"])   # profiles were missing: attach the AirPods to BlueALSA and retry once
+    return {"ok": False, "message": "The robot could not play to the AirPods. Put them in your ears, press Connect "
+                                    f"again, then test. ({detail})"}
 
 
 def mirror_play(wav_path: str) -> bool:
@@ -518,8 +667,8 @@ def speaker_muted() -> bool:
 def headset_input_index() -> int | None:
     """sounddevice/PortAudio index of the headset microphone, if usable."""
     st = active()
-    if st is None or st.get("mode", "talk") != "talk":
-        return None
+    if st is None or st.get("mode", "talk") != "talk" or st.get("active_profile", "sco") != "sco":
+        return None   # no call audio -> the robot's own microphone is used
     try:
         import sounddevice as sd  # type: ignore
 

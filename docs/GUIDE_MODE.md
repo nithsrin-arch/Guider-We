@@ -316,6 +316,12 @@ The robot plays sound straight to ALSA, so Bluetooth audio goes through
    If BlueALSA does not start ("Couldn't acquire D-Bus name: org.bluealsa"),
    press **🔧 Repair / start AirPods support**: it stops any other BlueALSA
    copy, adds the D-Bus permission and reloads D-Bus (Bluetooth stays up).
+   "Couldn't get BlueALSA PCM: PCM not found" means BlueALSA has no audio
+   channel for the AirPods – usually because they connected before BlueALSA
+   was running, or the desktop sound system (PulseAudio/PipeWire) took them.
+   Connect / Play test sound now handle this: they free Bluetooth audio from
+   PulseAudio, reconnect the AirPods, and if the call channel (microphone)
+   still is not available they fall back to stereo "Hear only" sound.
 5. **Test and adjust** – **🔊 Play test sound** plays a short chime on the
    AirPods only; the **volume bar** (−/+) sets how loud robot speech is on the
    AirPods (software volume, saved on the robot, default 80 %).
