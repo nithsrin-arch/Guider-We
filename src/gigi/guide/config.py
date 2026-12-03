@@ -42,15 +42,21 @@ def control_path() -> Path:
     return guide_dir() / "control.jsonl"
 
 
-# Model search order when ``model_path`` is empty. The fine-tuned indoor +
-# outdoor model produced by ``tools/train_guide_vision.py`` wins; the stock
-# COCO YOLO11n (already used by Story Quest, includes "stop sign",
-# "traffic light", "car", "person", "chair", ...) is the fallback.
-DEFAULT_MODEL_CANDIDATES = (
-    "guide_vision.rknn",
-    "guide_vision.onnx",
-    "yolo11n.onnx",
-)
+# Vision models, in order of preference when ``model_path`` is empty.
+#
+# ORIGINAL: the model the original gigi repo already uses (Story Quest's
+# COCO YOLO11n: stop sign, traffic light, car, bus, bicycle, person, chair,
+# bench, toilet, ...). Guide mode always prefers it.
+# NEW: the indoor + outdoor model trained for Guide Mode. Used ONLY when the
+# original model file is missing, or when the person asks for something the
+# original model cannot see (door, stairs, street light, ...).
+ORIGINAL_MODEL_CANDIDATES = ("yolo11n.rknn", "yolo11n.onnx")
+NEW_MODEL_CANDIDATES = ("guide_vision.rknn", "guide_vision.onnx")
+DEFAULT_MODEL_CANDIDATES = ORIGINAL_MODEL_CANDIDATES + NEW_MODEL_CANDIDATES
+
+
+def _usable(p: Path) -> bool:
+    return p.exists() and p.stat().st_size > 1024  # skip Git-LFS pointer stubs
 
 
 @dataclass
@@ -77,7 +83,15 @@ class GuideConfig:
     aruco_enabled: bool = True
     aruco_dict: str = "DICT_4X4_50"
     camera_port: int | None = None
-    fps: float = 5.0
+
+    # --- Low power (Orange Pi on battery) ---------------------------------
+    fps: float = 3.0                     # detections per second while guiding
+    idle_fps: float = 1.0                # ... while talking / paused / waiting
+    model_threads: int = 2               # CPU threads for the detector (fewer = less current)
+    skip_static_frames: bool = True      # no inference when the camera view has not changed
+    static_threshold: float = 4.0        # mean pixel change (0-255) below which a frame is "unchanged"
+    static_max_age: float = 3.0          # still re-check at least this often (seconds)
+    stt: str = "auto"                    # "auto" (NPU SenseVoice, else Vosk) | "npu" | "vosk" | "whisper"
 
     # --- Guidance / arrival ----------------------------------------------
     camera_facing: str = "forward"       # "forward" (camera looks where the person walks) or "user" (mirrored)
@@ -102,19 +116,27 @@ class GuideConfig:
     language: str = "en"
 
     # ------------------------------------------------------------------
-    def resolve_model_path(self) -> Path | None:
-        """Return the detector model to load, or ``None`` if none exists."""
+    def resolve_model_paths(self) -> list[Path]:
+        """Usable vision models, original first, then the new one."""
         env = os.environ.get("GIGI_GUIDE_MODEL")
         if env:
-            return Path(env)
+            return [Path(env)]
         if self.model_path:
             p = Path(self.model_path)
-            return p if p.is_absolute() else RESOURCES_DIR / p
-        for name in DEFAULT_MODEL_CANDIDATES:
-            p = RESOURCES_DIR / name
-            if p.exists() and p.stat().st_size > 1024:  # skip Git-LFS pointer stubs
-                return p
-        return None
+            return [p if p.is_absolute() else RESOURCES_DIR / p]
+        found: list[Path] = []
+        for group in (ORIGINAL_MODEL_CANDIDATES, NEW_MODEL_CANDIDATES):
+            for name in group:  # one model per group (.rknn on the NPU beats .onnx)
+                p = RESOURCES_DIR / name
+                if _usable(p):
+                    found.append(p)
+                    break
+        return found
+
+    def resolve_model_path(self) -> Path | None:
+        """The model to start with: the original one if present, else the new one."""
+        paths = self.resolve_model_paths()
+        return paths[0] if paths else None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

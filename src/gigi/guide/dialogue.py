@@ -109,7 +109,7 @@ def parse_intent(text: str) -> Intent:
     t = _clean(text)
     if not t:
         return Intent("none", text=text)
-    t = re.sub(r"^(?:hey |hi |ok |okay )?(?:gigi|guider we|guider)[, ]*", "", t).strip() or t
+    t = re.sub(r"^(?:hey |hi |ok |okay )?(?:gigi|guider we|guide we|guider)[, ]*", "", t).strip() or t
     if _has(t, _WORDS["describe"]):
         return Intent("describe", text=text)
     # Navigation before "help": "can you help me find the door" is a request,
@@ -132,6 +132,30 @@ def parse_intent(text: str) -> Intent:
         if _has(t, _WORDS[name]):
             return Intent(name, text=text)
     return Intent("chat", text=text)
+
+
+def guide_vocabulary(extra: Sequence[str] = ()) -> list[str]:
+    """Words the offline (Vosk) recogniser may output in guide mode.
+
+    A small closed vocabulary keeps the original low-power Vosk model accurate
+    and cheap. Anything else is reported as "[unk]".
+    """
+    words: set[str] = set()
+    phrases: list[str] = []
+    for group in _WORDS.values():
+        phrases += group
+    phrases += _YES + _NO + list(extra)
+    phrases += ["take me to", "bring me to", "lead me to", "guide me to", "walk me to",
+                "i want to go to", "where is", "where's", "find", "look for", "show me",
+                "go to", "the", "a", "my", "please", "now", "gigi", "guider", "we", "marker",
+                "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+    from gigi.guide.navigator import SYNONYMS
+
+    phrases += list(SYNONYMS)
+    for phrase in phrases:
+        for w in re.findall(r"[a-z']+", phrase.lower()):
+            words.add(w)
+    return sorted(words) + ["[unk]"]
 
 
 def _side(offset: float, mirror: bool = False) -> str:

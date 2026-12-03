@@ -2543,6 +2543,26 @@ function AppContent({
     }
   };
 
+  const handleInstallVisionModel = async () => {
+    if (!activeConnection.current || robotUpdate?.running) return;
+    setRobotUpdate({ running: true, pct: 0, text: 'Starting…' });
+    addLog('Installing the Guide vision model on the robot over Bluetooth (about 10 MB)…', 'info');
+    try {
+      const mod = await import('./src/update/robotUpdate');
+      await mod.runModelInstall({
+        runShell: runRobotShell,
+        ensureShell: ensureRobotShell,
+        progress: (pct: number, text: string) =>
+          setRobotUpdate({ running: pct >= 0 && pct < 100, pct: Math.max(0, pct), text }),
+        log: (text: string, type: any = 'info') => addLog(text, type),
+      });
+      void sendSilentJsonCommand({ command: 'guide_status' });
+    } catch (e: any) {
+      setRobotUpdate({ running: false, pct: 0, text: `Update failed: ${e?.message || e}` });
+      addLog(`Model install failed: ${e?.message || e}`, 'error');
+    }
+  };
+
   const handleSaveGuideConfig = (config: Record<string, any>) => {
     sendJsonCommand({ command: 'guide_config', config });
   };
@@ -3500,6 +3520,7 @@ Conform strictly to JSON state machine specification:
           robotUpdate={robotUpdate}
           guideNeedsUpdate={guideNeedsUpdate}
           onInstallUpdate={handleInstallRobotUpdate}
+          onInstallModel={handleInstallVisionModel}
         />
       ) : (
         <ManagerView

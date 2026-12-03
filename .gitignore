@@ -203,6 +203,8 @@ Resources/rkn-llm/*
 # Gigi Game specific ignores
 # Ignore downloaded model files
 Resources/*.onnx
+# The trained Guide Mode vision model is versioned on purpose (see docs/GUIDE_MODE.md).
+!Resources/guide_vision.onnx
 
 # Ignore generated speech/viseme cache files
 Assets/**/*.npy
@@ -246,4 +248,4 @@ motorData_calibrated.json
 temp/
 backups/
 
-
+

@@ -47,6 +47,7 @@ export interface GuideViewProps {
   robotUpdate?: { running: boolean; pct: number; text: string } | null;
   guideNeedsUpdate?: boolean;
   onInstallUpdate?: () => void;
+  onInstallModel?: () => void;
 }
 
 const QUICK_TARGETS = ['door', 'exit', 'chair', 'stairs', 'table', 'elevator', 'toilet', 'kitchen', 'classroom'];
@@ -101,6 +102,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
   robotUpdate,
   guideNeedsUpdate,
   onInstallUpdate,
+  onInstallModel,
 }) => {
   const connected = connectionStatus === 'connected';
   const [targetText, setTargetText] = useState('');
@@ -267,6 +269,21 @@ export const GuideView: React.FC<GuideViewProps> = ({
               flex
             />
           </View>
+          {onInstallModel && (
+            <View style={g.row}>
+              <Btn
+                label={guideModelInfo?.present ? '🧠 Re-install vision model (~10 MB, a few minutes)' : '🧠 INSTALL VISION MODEL (~10 MB, a few minutes)'}
+                color={guideModelInfo?.present ? '#48446B' : '#0E8BD8'}
+                onPress={onInstallModel}
+                off={!!robotUpdate?.running || isGuideRunning}
+                flex
+              />
+            </View>
+          )}
+          <Text style={g.small}>
+            The vision model is the indoor + outdoor detector (door, stairs, stop sign, traffic light, vehicles, people, furniture…).
+            Install the code update first, then the model.
+          </Text>
           {isGuideRunning && <Text style={g.small}>Stop guide mode before updating.</Text>}
         </View>
       )}

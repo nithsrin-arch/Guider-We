@@ -104,7 +104,74 @@ def microphone_available() -> bool:
         return False
 
 
-def build_robot() -> Any:
+def select_stt(preference: str = "auto") -> str:
+    """Pick speech-to-text from the ORIGINAL gigi models, lowest power first.
+
+    * ``npu``   - original SenseVoice encoder on the RK3588 NPU
+      (``Resources/sense-voice-encoder.rknn``): almost no CPU.
+    * ``vosk``  - original Vosk small English model shipped in the repo
+      (``Resources/vosk-model-small-en-us-0.15``): light, offline.
+    * ``whisper`` - original faster-whisper "base" on the CPU: heavy, and it
+      downloads its model on first use. Only used when asked for explicitly.
+    * ``off``   - no usable model: guide mode takes words from the app.
+    """
+    import importlib.util
+    import os
+
+    from gigi.core.config import RESOURCES_DIR
+
+    pref = (preference or "auto").lower()
+    if pref in ("whisper", "off"):
+        return pref
+    npu_ok = False
+    try:
+        from gigi.core.config import USE_NPU_TRANSCRIPTION
+
+        npu_ok = (bool(USE_NPU_TRANSCRIPTION)
+                  and importlib.util.find_spec("rknnlite") is not None
+                  and os.path.exists(RESOURCES_DIR / "sense-voice-encoder.rknn"))
+    except Exception:
+        npu_ok = False
+    vosk_ok = (importlib.util.find_spec("vosk") is not None
+               and (RESOURCES_DIR / "vosk-model-small-en-us-0.15" / "am").is_dir())
+    if pref == "npu":
+        return "npu" if npu_ok else ("vosk" if vosk_ok else "off")
+    if pref == "vosk":
+        return "vosk" if vosk_ok else ("npu" if npu_ok else "off")
+    if npu_ok:
+        return "npu"
+    if vosk_ok:
+        return "vosk"
+    return "off"
+
+
+def apply_stt(choice: str) -> None:
+    """Point the original ``gigi.perception.hearing`` module at ``choice``.
+
+    hearing.py itself is not modified: its backend is a module-level setting,
+    so guide mode sets it (and the names that backend needs) before the robot
+    creates its ``Hearing`` object.
+    """
+    import gigi.perception.hearing as hearing
+    from gigi.core.config import RESOURCES_DIR
+
+    if choice == "vosk":
+        import pyaudio  # type: ignore
+        from vosk import KaldiRecognizer, Model  # type: ignore
+
+        hearing.Model = Model
+        hearing.KaldiRecognizer = KaldiRecognizer
+        hearing.pyaudio = pyaudio
+        hearing.language_models = {
+            "en": str(RESOURCES_DIR / "vosk-model-small-en-us-0.15"),
+            "es": str(RESOURCES_DIR / "vosk-model-small-es-0.42"),
+        }
+        hearing.HEARING_OPTION = "vosk"
+    elif choice in ("npu", "whisper"):
+        hearing.HEARING_OPTION = "whisper"   # its NPU/CPU switch is inside Hearing()
+
+
+def build_robot(stt: str = "auto") -> Any:
     """Create the GigiRobot, without hearing if no microphone works.
 
     Opening a missing microphone raises inside ``Hearing()`` and would abort
@@ -117,22 +184,50 @@ def build_robot() -> Any:
     if getattr(robot_module, "HAS_HEARING", False) and not microphone_available():
         logger.warning("No microphone found - starting guide mode without hearing.")
         robot_module.HAS_HEARING = False
+    choice = "off"
+    if getattr(robot_module, "HAS_HEARING", False):
+        choice = select_stt(stt)
+        logger.info("Speech-to-text for guide mode: %s", choice)
+        if choice == "off":
+            robot_module.HAS_HEARING = False
+        else:
+            try:
+                apply_stt(choice)
+            except Exception as exc:
+                logger.warning("Could not set up %s speech-to-text (%s); no hearing.", choice, exc)
+                robot_module.HAS_HEARING = False
+                choice = "off"
     try:
-        return robot_module.GigiRobot(wakeup=is_motor_calibrated(), activity="Guide Mode")
+        robot = robot_module.GigiRobot(wakeup=is_motor_calibrated(), activity="Guide Mode")
     except Exception as exc:
         if not getattr(robot_module, "HAS_HEARING", False):
             raise
         logger.warning("Robot start failed (%s) - retrying without the microphone.", exc)
         robot_module.HAS_HEARING = False
-        return robot_module.GigiRobot(wakeup=is_motor_calibrated(), activity="Guide Mode")
+        choice = "off"
+        robot = robot_module.GigiRobot(wakeup=is_motor_calibrated(), activity="Guide Mode")
+    hearing = getattr(robot, "hearing", None)
+    if hearing is not None and choice == "vosk":
+        # The original Vosk setup only listens for "yes"/"no"; give it the
+        # guide-mode vocabulary instead.
+        import json
+
+        from gigi.guide.dialogue import guide_vocabulary
+
+        hearing.words = json.dumps(guide_vocabulary())
+    try:
+        robot.guide_stt = choice
+    except Exception:
+        pass
+    return robot
 
 
 class GigiRobotIO(GuideIO):
     """Real robot: GigiRobot face + speech + hearing + vision + movement."""
 
-    def __init__(self, robot: Any = None) -> None:
+    def __init__(self, robot: Any = None, stt: str = "auto") -> None:
         if robot is None:
-            robot = build_robot()
+            robot = build_robot(stt)
         self.robot = robot
         self.hearing_available = bool(getattr(robot, "hearing", None))
         self.movement = getattr(robot, "movement", None)
@@ -290,6 +385,9 @@ class GuideSession:
         self._nav_seq = -1
         self._fps = 0.0
         self._hazard_q: "queue.Queue[HazardEvent]" = queue.Queue()
+        self._last_thumb: np.ndarray | None = None
+        self._last_infer = 0.0
+        self.skipped_frames = 0
         self._perception: threading.Thread | None = None
 
     # -- helpers ----------------------------------------------------------------
@@ -326,6 +424,8 @@ class GuideSession:
             "last_heard": self.last_heard,
             "last_said": self.last_said,
             "places": sorted(self.cfg.places),
+            "stt": getattr(getattr(self.io, "robot", None), "guide_stt", None),
+            "skipped_frames": self.skipped_frames,
             "hearing": bool(getattr(self.io, "hearing_available", True)),
         }
 
@@ -333,13 +433,49 @@ class GuideSession:
         self.reporter.write_status(self.snapshot(), force=force, push=force)
 
     # -- perception thread -----------------------------------------------------
+    def _period(self) -> float:
+        """Seconds between detections: fast while guiding, slow otherwise (power)."""
+        fps = self.cfg.fps if self.state == "guiding" else getattr(self.cfg, "idle_fps", self.cfg.fps)
+        return 1.0 / max(0.2, float(fps))
+
+    def _frame_unchanged(self, frame: np.ndarray, now: float) -> bool:
+        """True if the camera view barely changed since the last detection.
+
+        Compares a tiny grey thumbnail (cheap) so an unchanged view does not
+        cost a full model run. Still re-checks every ``static_max_age``.
+        """
+        if not getattr(self.cfg, "skip_static_frames", False) or frame is None:
+            return False
+        try:
+            small = frame[:: max(1, frame.shape[0] // 48), :: max(1, frame.shape[1] // 64)]
+            thumb = small.mean(axis=2) if small.ndim == 3 else small.astype(np.float32)
+        except Exception:
+            return False
+        prev = self._last_thumb
+        if prev is None or prev.shape != thumb.shape or now - self._last_infer >= self.cfg.static_max_age:
+            return False
+        return float(np.abs(thumb - prev).mean()) < float(self.cfg.static_threshold)
+
+    def _remember_frame(self, frame: np.ndarray, now: float) -> None:
+        try:
+            small = frame[:: max(1, frame.shape[0] // 48), :: max(1, frame.shape[1] // 64)]
+            self._last_thumb = small.mean(axis=2) if small.ndim == 3 else small.astype(np.float32)
+        except Exception:
+            self._last_thumb = None
+        self._last_infer = now
+
     def _perception_loop(self) -> None:
-        period = 1.0 / max(0.5, float(self.cfg.fps))
         last = time.time()
         while not self._stop.is_set():
             start = time.time()
             frame = self.io.get_frame()
+            if frame is not None and self._frame_unchanged(frame, start):
+                self.skipped_frames += 1
+                self._stop.wait(self._period())
+                continue
             dets = self.detector.detect(frame) if frame is not None else []
+            if frame is not None:
+                self._remember_frame(frame, start)
             with self._dets_lock:
                 self._detections = dets
                 self._det_seq += 1
@@ -353,7 +489,7 @@ class GuideSession:
                     if hz.severity == "emergency" and hz.tap:
                         self.feedback.tap()  # immediate, independent of speech
                     self._hazard_q.put(hz)
-            self._stop.wait(max(0.0, period - (time.time() - start)))
+            self._stop.wait(max(0.0, self._period() - (time.time() - start)))
 
     def step_perception_once(self) -> None:
         """Synchronous single perception step (used by tests)."""
@@ -372,11 +508,22 @@ class GuideSession:
 
     # -- target handling ------------------------------------------------------------
     def start_target(self, name: str) -> bool:
-        labels = getattr(self.detector, "labels", None)
+        all_labels = getattr(self.detector, "all_labels", None)
+        labels = all_labels() if callable(all_labels) else getattr(self.detector, "labels", None)
         spec = resolve_target(name, self.cfg.places, labels)
         if spec is None:
             self.say(self.dialogue.unknown_target(name))
             return False
+        if spec.marker is None and hasattr(self.detector, "prepare_for"):
+            # Original model first; the new model is loaded only if the
+            # original one cannot see this destination (e.g. a door).
+            before = getattr(self.detector, "model_path", None)
+            if not self.detector.prepare_for(set(spec.labels)):
+                self.say(f"Sorry, I can't recognise a {spec.name} with my camera yet. "
+                         "You can stick a printed place marker there and ask for the marker.")
+                return False
+            if getattr(self.detector, "model_path", None) != before:
+                self.reporter.emit("vision_model", **self.detector.info())
         self.navigator = Navigator.from_config(spec, self.cfg)
         self.target_name = spec.name
         self.last_guidance = None
@@ -384,6 +531,13 @@ class GuideSession:
         self.say(self.dialogue.start_guiding(spec.name))
         self.set_state("guiding")
         return True
+
+    def _back_to_original_model(self) -> None:
+        if hasattr(self.detector, "use_primary"):
+            before = getattr(self.detector, "model_path", None)
+            self.detector.use_primary()
+            if getattr(self.detector, "model_path", None) != before:
+                self.reporter.emit("vision_model", **self.detector.info())
 
     # -- control commands from the app ----------------------------------------------
     def handle_control(self, cmd: dict[str, Any]) -> None:
@@ -459,6 +613,7 @@ class GuideSession:
         self.reporter.emit("help", message="Person asked for help")
         self.say(self.dialogue.help_message())
         self.navigator = None
+        self._back_to_original_model()
         self.target_name = ""
         self.set_state("conversation")
 
@@ -594,6 +749,7 @@ class GuideSession:
         self.reporter.emit("arrived", target=self.target_name)
         self.say(self.dialogue.arrived(self.target_name))
         self.navigator = None
+        self._back_to_original_model()
         self.say("Where would you like to go next?")
         self.set_state("conversation")
 
@@ -670,7 +826,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.sim:
         io: GuideIO = SimIO(camera=args.camera, video=args.video, text_input=args.text, script=args.say)
     else:
-        io = GigiRobotIO()
+        io = GigiRobotIO(stt=cfg.stt)
     session = GuideSession(io, cfg, control=ControlQueue())
     try:
         session.run(target=args.target, max_seconds=args.seconds)

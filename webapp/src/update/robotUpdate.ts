@@ -39,13 +39,14 @@ const toBase64 = (bytes: Uint8Array): string => {
   return btoa(bin);
 };
 
-const gzip = async (text: string): Promise<Uint8Array> => {
-  const stream = new Blob([text]).stream().pipeThrough(new (globalThis as any).CompressionStream('gzip'));
+const gzip = async (text: string | Uint8Array): Promise<Uint8Array> => {
+  const stream = new Blob([text as any]).stream().pipeThrough(new (globalThis as any).CompressionStream('gzip'));
   return new Uint8Array(await new Response(stream as any).arrayBuffer());
 };
 
-const sha256Hex = async (text: string): Promise<string> => {
-  const digest = await (globalThis as any).crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+const sha256Hex = async (text: string | Uint8Array): Promise<string> => {
+  const bytes = typeof text === 'string' ? new TextEncoder().encode(text) : text;
+  const digest = await (globalThis as any).crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
 };
 
@@ -152,3 +153,68 @@ export async function runRobotUpdate(deps: RobotUpdateDeps, restartAfter = true)
 }
 
 export const ROBOT_UPDATE_FILE_COUNT = ROBOT_UPDATE_FILES.length;
+
+/**
+ * Install the trained indoor + outdoor vision model (Resources/guide_vision.onnx
+ * + labels) on the robot over Bluetooth. ~10 MB, so it is sent in larger
+ * chunks; expect a few minutes. Verified with SHA-256 before it replaces
+ * anything; the robot service is not restarted (Guide Mode loads the model
+ * each time it starts).
+ */
+export async function runModelInstall(deps: RobotUpdateDeps): Promise<boolean> {
+  const { runShell, ensureShell, progress, log } = deps;
+  const BIG_CHUNK = 60000; // stays under Linux's 128 KB single-argument limit
+  const MODEL_STAGE = '/tmp/guider_model';
+  const must = async (cmd: string, what: string, timeoutMs?: number) => {
+    const res = await runShell(`${cmd} ${UPDATE_MARKER}`, timeoutMs);
+    if (!res.success) {
+      throw new Error(`${what} failed: ${(res.error || res.output || `exit ${res.returncode}`).slice(-400)}`);
+    }
+    return res;
+  };
+  try {
+    if (typeof (globalThis as any).CompressionStream === 'undefined') {
+      throw new Error('This browser cannot compress files. Use Chrome or Edge.');
+    }
+    progress(1, 'Loading the model from this computer…');
+    const { MODEL_FILES } = await import('./modelFiles');
+    const files: { path: string; bytes: Uint8Array }[] = [];
+    for (const f of MODEL_FILES) {
+      const resp = await fetch(f.url);
+      if (!resp.ok) throw new Error(`Could not read ${f.path} (${resp.status})`);
+      files.push({ path: f.path, bytes: new Uint8Array(await resp.arrayBuffer()) });
+    }
+    progress(3, 'Opening the robot terminal over Bluetooth…');
+    if (!(await ensureShell())) {
+      throw new Error('Could not enable "SSH over Bluetooth" on the robot.');
+    }
+    const prepared = [];
+    for (let i = 0; i < files.length; i++) {
+      prepared.push({ path: files[i].path, idx: i, sha: await sha256Hex(files[i].bytes), b64: toBase64(await gzip(files[i].bytes)) });
+    }
+    const total = prepared.reduce((n, f) => n + Math.ceil(f.b64.length / BIG_CHUNK), 0);
+    await must(`test -d ${ROBOT_ROOT}/Resources && rm -rf ${MODEL_STAGE} && mkdir -p ${MODEL_STAGE} && echo READY`, 'Preparing');
+    let sent = 0;
+    for (const f of prepared) {
+      for (let off = 0; off < f.b64.length; off += BIG_CHUNK) {
+        await must(`printf '%s' '${f.b64.slice(off, off + BIG_CHUNK)}' >> ${MODEL_STAGE}/${f.idx}.b64`, `Sending ${f.path}`, 120000);
+        sent += 1;
+        progress(5 + Math.round((sent / total) * 85), `Sending vision model (${sent}/${total})`);
+      }
+    }
+    progress(92, 'Verifying the model on the robot…');
+    const verify = prepared
+      .map((f) => `base64 -d ${MODEL_STAGE}/${f.idx}.b64 | gunzip > ${MODEL_STAGE}/${f.idx}.out && echo "${f.sha}  ${MODEL_STAGE}/${f.idx}.out" | sha256sum -c --quiet - || { echo "BAD ${f.path}"; exit 1; }`)
+      .join('; ');
+    await must(`set -o pipefail; ${verify}; echo VERIFIED`, 'Verification', 120000);
+    const install = prepared.map((f) => `cp ${MODEL_STAGE}/${f.idx}.out ${ROBOT_ROOT}/${sh(f.path)}`).join(' && ');
+    await must(`${install} && rm -rf ${MODEL_STAGE} && echo INSTALLED`, 'Install');
+    progress(100, 'Vision model installed. Start Guide Mode to use it.');
+    log('Guide vision model installed on the robot (Resources/guide_vision.onnx).', 'success');
+    return true;
+  } catch (e: any) {
+    log(`Model install failed: ${e?.message || e}`, 'error');
+    progress(-1, `Update failed: ${e?.message || e}`);
+    return false;
+  }
+}

@@ -37,7 +37,7 @@ class GuideModeActivity(BaseActivity):
 
         # Cold start: every run begins from the default parameters.
         cfg = cold_start_config() if cold_start_enabled() else load_guide_config()
-        io = GigiRobotIO(self.robot)
+        io = GigiRobotIO(self.robot, stt=cfg.stt)
         self.robot = io.robot
         self.session = GuideSession(io, cfg, control=ControlQueue())
         self.session.run(target=self.target)

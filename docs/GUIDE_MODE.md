@@ -11,7 +11,9 @@ robot and the person. **No extra motors** are used.
 | **Alerts** | Stop sign, traffic light, bicycle, dog, obstacle → quick **right-hand taps** + a spoken warning. |
 | **Emergencies** | Vehicle or stairs right in the path, or the person says *"help"* → right-hand taps (start immediately, even while talking) + **"Stop! Stop! Stop!"** through the speaker. |
 | **Decision phase** | At a stop sign, traffic light or stairs the robot asks *"Do you want to wait here, or continue carefully?"*. The person answers by voice (or the operator taps YES/NO in the app). |
-| **Indoor + outdoor vision** | `Resources/guide_vision.onnx`, a YOLO11n trained on Google Open Images for 32 indoor + outdoor classes (door, stairs, stop sign, traffic light & sign, vehicles, people, furniture …). Falls back to COCO `yolo11n.onnx`. |
+| **Vision** | The **original gigi model** first (`yolo11n.onnx`, COCO: stop sign, traffic light, vehicles, people, chairs …). The new indoor + outdoor model (`guide_vision.onnx`: door, stairs, street light …) is loaded **only** when the original is missing or cannot see the requested destination. One model at a time. |
+| **Speech-to-text** | The **original gigi models**: SenseVoice on the NPU if `sense-voice-encoder.rknn` is on the robot, otherwise the Vosk small English model from the repo, limited to a guide-mode vocabulary. Never the heavy CPU Whisper. |
+| **Low power** | Detection 3×/s while guiding, 1×/s otherwise, on 2 CPU threads, skipped when the camera view has not changed. |
 | **Exact locations** | Printable ArUco markers mapped to place names (`kitchen` = marker 1, `classroom` = marker 2). |
 | **Conversation** | *"take me to the door"*, *"door"*, *"where is the exit"*, *"what do you see"*, *"stop"*, *"continue"*, *"help"*, *"goodbye"*. Optional LLM small talk. |
 | **Arms** | Right arm = pat / tap feedback. Left arm = the hello wave at start-up. |
@@ -82,41 +84,77 @@ pip install onnxruntime
 sudo systemctl restart gigi-bluetooth.service
 ```
 
-### 2. Install a vision model
+### 2. Models: original first, new only when needed
 
-Quickest (stock COCO YOLO11n – includes stop sign, traffic light, cars, people, chairs…):
+**Vision.** Guide mode looks in `~/Code/gigi/Resources/` for:
 
-```bash
-cd ~/Code/gigi && PYTHONPATH=src python -c "from gigi.activities.story_game.story_game import download_model_if_needed as d; print(d())"
-```
+1. **Original:** `yolo11n.onnx` – the model the original gigi repo already uses
+   (Story Quest downloads it on first use). Used whenever it is there.
+2. **New:** `guide_vision.onnx` – used only if the original file is missing,
+   or for a destination the original cannot see (door, stairs, street light,
+   trash can, wheelchair, traffic sign, parking meter). After arriving, guide
+   mode goes back to the original model. Only one model is loaded at a time.
 
-Best (indoor + outdoor guide classes) – on a PC with a GPU:
-
-```bash
-pip install ultralytics
-```
-
-```bash
-python tools/train_guide_vision.py openvocab
-```
-
-(no training: YOLO-World with Gigi's class list), or fine-tune YOLO11 on
-indoor + outdoor datasets:
+If the robot has internet once, fetch the original model with:
 
 ```bash
-python tools/train_guide_vision.py merge --dataset ~/data/indoor_objects/data.yaml --dataset ~/data/crosswalk/data.yaml --out datasets/guide_merged
+cd ~/Code/gigi && PYTHONPATH=src python3 -c "from gigi.activities.story_game.story_game import download_model_if_needed as d; print(d())"
+```
+
+**Speech-to-text** (original models, lowest power first):
+
+| Choice | Model | When |
+|---|---|---|
+| `npu` | SenseVoice encoder on the NPU (`Resources/sense-voice-encoder.rknn`) | the file and `rknnlite` are on the robot |
+| `vosk` | Vosk small English (`Resources/vosk-model-small-en-us-0.15`, in the repo) | otherwise (needs `pip install vosk`) |
+| `off` | – (type in the app) | neither is available, or no microphone |
+
+The CPU faster-whisper fallback of the original code is not used in guide
+mode (heavy, and it downloads its model). Set `"stt": "whisper"` in the guide
+config only if you really want it. `hearing.py` itself is unchanged.
+
+**The new model.** `Resources/guide_vision.onnx` + `guide_vision.labels.json` are in this repo.
+Install them on the robot with **🧭 Guide Mode → 🧠 INSTALL VISION MODEL** in
+the website (over Bluetooth, ~10 MB, a few minutes), or copy them:
+
+```bash
+scp Resources/guide_vision.onnx Resources/guide_vision.labels.json orangepi@<robot-ip>:~/Code/gigi/Resources/
+```
+
+**How it was trained:** YOLO11n (COCO-pretrained) fine-tuned on 7,730 images
+from Google Open Images V6 (CC BY 4.0; 6,803 train / 927 validation), 32
+indoor + outdoor classes, 416 px, 13 epochs on CPU (no GPU was available; the
+planned 25-epoch run hit the 2-hour job limit). Dataset builder:
+`tools/prepare_openimages_guide.py`.
+
+**Validation accuracy (mAP50, 927 held-out images): 0.60 overall.**
+
+| Quality | Classes (mAP50) |
+|---|---|
+| Strong | stop sign 0.98, fire hydrant 0.98, dog 0.89, bus 0.84, trash can 0.84, bed 0.82, parking meter 0.80, wheelchair 0.78, truck 0.75, cup 0.72, refrigerator 0.71 |
+| Medium | motorcycle 0.69, tv 0.68, toilet 0.65, couch 0.62, laptop 0.61, backpack 0.61, stairs 0.54, bench 0.54, bicycle 0.53, sink 0.52, potted plant 0.52, car 0.51 |
+| Weak | traffic sign 0.49, table 0.45, person 0.43, book 0.40, traffic light 0.40, bottle 0.35, chair 0.27, **door 0.20**, street light 0.13 |
+
+Not covered at all (no open data reachable): crosswalk, curb, elevator, exit
+sign, traffic cone, wet-floor sign. Use printed ArUco markers for exact places.
+
+**To improve it** (especially door / chair / person / traffic light), continue
+training on a PC with a GPU from the included weights:
+
+```bash
+python tools/prepare_openimages_guide.py --out datasets/guide_oi --per-class 1500 --rare-from-train 1500
 ```
 
 ```bash
-python tools/train_guide_vision.py train --data datasets/guide_merged/data.yaml --model yolo11n.pt --epochs 100
+yolo detect train data=datasets/guide_oi/data.yaml model=Resources/guide_vision.pt epochs=60 imgsz=416
 ```
-
-Add `--rknn` (on x86 Linux with `rknn-toolkit2`) to also build `guide_vision.rknn`
-for the NPU. Then copy the outputs to the robot:
 
 ```bash
-scp Resources/guide_vision.* orangepi@<robot-ip>:~/Code/gigi/Resources/
+python tools/train_guide_vision.py export --weights runs/detect/train/weights/best.pt
 ```
+
+Add your own labelled photos of your building (e.g. its doors) with
+`tools/train_guide_vision.py merge` for the biggest gain.
 
 Check what the robot will load:
 
@@ -254,12 +292,30 @@ between runs instead, start the robot service with
 In guide mode the robot introduces itself as **Guider-We** (`ROBOT_NAME` in
 `src/gigi/guide/dialogue.py`), and the website header reads **Guider-We**.
 
+## Low power (battery)
+
+| Setting | Default | Effect |
+|---|---|---|
+| `fps` | 3 | detections per second while guiding (was 5) |
+| `idle_fps` | 1 | detections per second while talking, paused or deciding |
+| `model_threads` | 2 | CPU threads for the detector (was all cores) |
+| `skip_static_frames` | on | no detection when the camera view has not changed (re-checks every 3 s) |
+| face analysis | off | the robot's face recognition / emotion workers stay off in guide mode |
+
+Measured on a 4-core x86 test machine with 2 threads: the original
+`yolo11n.onnx` costs about 100 ms of CPU per frame, the new model about 46 ms.
+At the new rates this is roughly 60 % less detection CPU while guiding and
+80–90 % less while talking than before, plus the skipped unchanged frames.
+Lower `fps` further if the robot still browns out; a weak battery remains the
+most likely cause of sudden power-offs.
+
 ## Tuning
 
 `data/guide/config.json` (or the app's settings card): `arrival_area`
 (bigger = must get closer before the pat), `center_tolerance`,
 `speak_interval`, `hazard_cooldown`, `camera_facing`, `pat_motor`
-(right-arm joint), `places`, `use_llm`.
+(right-arm joint), `places`, `use_llm`, `fps`, `idle_fps`, `model_threads`,
+`skip_static_frames`, `stt`.
 
 > ⚠️ Guide mode is an assistive **prototype**. Always test with a sighted
 > helper nearby; it does not replace a cane, a guide dog or traffic judgement.

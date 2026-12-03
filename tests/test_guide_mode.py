@@ -271,12 +271,14 @@ class TestNoMicrophone(unittest.TestCase):
         saved = {k: sys.modules.get(k) for k in ("gigi.core.robot", "gigi.hardware.calibration")}
         sys.modules["gigi.core.robot"] = fake_module
         sys.modules["gigi.hardware.calibration"] = fake_calib
-        orig = sess.microphone_available
+        orig = (sess.microphone_available, sess.select_stt, sess.apply_stt)
         sess.microphone_available = lambda: True  # mic "listed" but opening it fails
+        sess.select_stt = lambda pref="auto": "npu"
+        sess.apply_stt = lambda choice: None
         try:
             io_ = sess.GigiRobotIO()
         finally:
-            sess.microphone_available = orig
+            sess.microphone_available, sess.select_stt, sess.apply_stt = orig
             for k, v in saved.items():
                 if v is None:
                     sys.modules.pop(k, None)
@@ -299,6 +301,142 @@ class TestNoMicrophone(unittest.TestCase):
         session.tick()
         self.assertEqual(session.state, "guiding")
         session.shutdown()
+
+
+class TestOriginalModelsAndLowPower(unittest.TestCase):
+    def _detector(self, monkey_labels):
+        """Detector with two fake model files whose 'loading' is stubbed."""
+        tmp = Path(tempfile.mkdtemp())
+        orig = tmp / "yolo11n.onnx"
+        new = tmp / "guide_vision.onnx"
+        for p in (orig, new):
+            p.write_bytes(b"x" * 2048)
+        (tmp / "guide_vision.labels.json").write_text(json.dumps(monkey_labels))
+        loads = []
+
+        def fake_load(self):
+            loads.append(self.model_path.name)
+            self.backend = "fake"
+
+        orig_load = GuideDetector._load_model
+        GuideDetector._load_model = fake_load
+        try:
+            d = GuideDetector(model_paths=[orig, new], aruco_enabled=False)
+        finally:
+            GuideDetector._load_model = orig_load
+        d._load_model = fake_load.__get__(d)
+        return d, loads
+
+    def test_original_model_is_preferred_and_new_only_when_needed(self):
+        from gigi.guide.detector import GUIDE_CLASSES
+
+        d, loads = self._detector(GUIDE_CLASSES)
+        self.assertEqual(d.role(), "original")
+        self.assertEqual(loads, ["yolo11n.onnx"])
+        self.assertTrue(d.prepare_for({"stop sign"}))      # original (COCO) has it
+        self.assertEqual(d.role(), "original")
+        self.assertTrue(d.prepare_for({"door"}))           # only the new model has doors
+        self.assertEqual(d.role(), "new")
+        self.assertEqual(loads, ["yolo11n.onnx", "guide_vision.onnx"])  # one at a time
+        d.use_primary()
+        self.assertEqual(d.role(), "original")
+        self.assertFalse(d.prepare_for({"unicorn"}))
+        self.assertIn("door", d.all_labels())
+
+    def test_config_orders_original_before_new(self):
+        import gigi.guide.config as gc
+
+        tmp = Path(tempfile.mkdtemp())
+        saved = gc.RESOURCES_DIR
+        gc.RESOURCES_DIR = tmp
+        try:
+            (tmp / "guide_vision.onnx").write_bytes(b"x" * 2048)
+            self.assertEqual([p.name for p in GuideConfig().resolve_model_paths()], ["guide_vision.onnx"])
+            (tmp / "yolo11n.onnx").write_bytes(b"x" * 2048)
+            self.assertEqual([p.name for p in GuideConfig().resolve_model_paths()],
+                             ["yolo11n.onnx", "guide_vision.onnx"])
+            self.assertEqual(GuideConfig().resolve_model_path().name, "yolo11n.onnx")
+        finally:
+            gc.RESOURCES_DIR = saved
+
+    def test_session_switches_model_only_for_targets_the_original_lacks(self):
+        from gigi.guide.detector import GUIDE_CLASSES
+
+        d, loads = self._detector(GUIDE_CLASSES)
+        cfg = GuideConfig.from_dict({"listen_timeout": 0.01})
+        sio = FakeIO()
+        session = GuideSession(sio, cfg, detector=d,
+                               reporter=EventReporter(stream=io.StringIO(), status_file=Path(_TMP) / "s2.json"),
+                               control=ControlQueue(Path(_TMP) / "c2.jsonl"))
+        session.start()
+        session.start_target("chair")
+        self.assertEqual(d.role(), "original")
+        session.start_target("door")
+        self.assertEqual(d.role(), "new")
+        session.on_arrived()
+        self.assertEqual(d.role(), "original")   # back to the original model
+        session.shutdown()
+
+    def test_unsupported_destination_suggests_marker(self):
+        session, sio = make_session([[]])
+        session.detector = GuideDetector(model_path=None, aruco_enabled=False)
+        session.start()
+        self.assertFalse(session.start_target("door"))
+        self.assertTrue(any("place marker" in s for s in sio.spoken))
+        session.shutdown()
+
+    def test_select_stt_prefers_npu_then_vosk_never_whisper(self):
+        import importlib.util
+        import gigi.core.config as core_cfg
+        import gigi.guide.session as sess
+
+        tmp = Path(tempfile.mkdtemp())
+        saved = (core_cfg.RESOURCES_DIR, core_cfg.USE_NPU_TRANSCRIPTION, importlib.util.find_spec)
+        have = set()
+        importlib.util.find_spec = lambda name, *a: object() if name in have else None
+        core_cfg.RESOURCES_DIR = tmp
+        try:
+            core_cfg.USE_NPU_TRANSCRIPTION = True
+            self.assertEqual(sess.select_stt(), "off")
+            have.add("vosk")
+            (tmp / "vosk-model-small-en-us-0.15" / "am").mkdir(parents=True)
+            self.assertEqual(sess.select_stt(), "vosk")
+            have.add("rknnlite")
+            (tmp / "sense-voice-encoder.rknn").write_bytes(b"x")
+            self.assertEqual(sess.select_stt(), "npu")
+            self.assertEqual(sess.select_stt("vosk"), "vosk")
+            self.assertEqual(sess.select_stt("whisper"), "whisper")
+        finally:
+            core_cfg.RESOURCES_DIR, core_cfg.USE_NPU_TRANSCRIPTION, importlib.util.find_spec = saved
+
+    def test_guide_vocabulary_covers_commands(self):
+        from gigi.guide.dialogue import guide_vocabulary
+
+        vocab = set(guide_vocabulary())
+        for w in ("take", "me", "to", "door", "stairs", "stop", "help", "yes", "no", "what", "see", "[unk]"):
+            self.assertIn(w, vocab)
+
+    def test_low_power_defaults_and_idle_rate(self):
+        cfg = GuideConfig()
+        self.assertLessEqual(cfg.fps, 3.0)
+        self.assertLessEqual(cfg.idle_fps, 1.0)
+        self.assertEqual(cfg.model_threads, 2)
+        session, _ = make_session([[]])
+        session.state = "conversation"
+        self.assertAlmostEqual(session._period(), 1.0 / cfg.idle_fps)
+        session.state = "guiding"
+        self.assertAlmostEqual(session._period(), 1.0 / session.cfg.fps)
+
+    def test_unchanged_camera_view_skips_inference(self):
+        session, _ = make_session([[]])
+        frame = np.full((H, W, 3), 100, dtype=np.uint8)
+        self.assertFalse(session._frame_unchanged(frame, 10.0))
+        session._remember_frame(frame, 10.0)
+        self.assertTrue(session._frame_unchanged(frame.copy(), 10.5))        # same view -> skip
+        moved = frame.copy()
+        moved[:, : W // 2] = 200
+        self.assertFalse(session._frame_unchanged(moved, 10.6))             # scene changed
+        self.assertFalse(session._frame_unchanged(frame, 10.0 + session.cfg.static_max_age))  # periodic re-check
 
 
 class TestDialogue(unittest.TestCase):

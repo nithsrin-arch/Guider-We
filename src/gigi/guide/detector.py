@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
@@ -260,7 +261,13 @@ def decode_yolo_output(
 # --------------------------------------------------------------------------
 
 class GuideDetector:
-    """Run YOLO + ArUco on BGR frames and return :class:`Detection` objects."""
+    """Run YOLO + ArUco on BGR frames and return :class:`Detection` objects.
+
+    Several model files may be known (``model_paths``, original model first),
+    but only ONE is loaded at a time to save memory and power.
+    :meth:`prepare_for` switches to another known model only when the active
+    one cannot see what the person asked for; :meth:`use_primary` goes back.
+    """
 
     def __init__(
         self,
@@ -271,18 +278,32 @@ class GuideDetector:
         input_size: int = 640,
         aruco_enabled: bool = True,
         aruco_dict: str = "DICT_4X4_50",
+        model_paths: list[Path] | None = None,
+        threads: int = 2,
     ) -> None:
-        self.model_path = Path(model_path) if model_path else None
+        paths = [Path(p) for p in (model_paths or ([model_path] if model_path else []))]
+        self.model_paths: list[Path] = paths
+        self.labels_path = labels_path
+        self.model_path = paths[0] if paths else None
         self.labels = load_labels(self.model_path, labels_path)
         self.conf_threshold = conf_threshold
         self.nms_threshold = nms_threshold
+        self.default_input_size = input_size
         self.input_size = input_size
+        self.threads = max(1, int(threads))
         self.backend = "none"
         self._net: Any = None
         self._ort: Any = None
         self._ort_input: str | None = None
         self._rknn: Any = None
         self._aruco: Any = None
+        # Model switches (conversation thread) vs. detection (camera thread).
+        self._lock = threading.RLock()
+        if cv2 is not None:
+            try:
+                cv2.setNumThreads(self.threads)  # fewer busy cores = less current draw
+            except Exception:
+                pass
         if self.model_path is not None:
             self._load_model()
         if aruco_enabled:
@@ -291,14 +312,76 @@ class GuideDetector:
     @classmethod
     def from_config(cls, cfg: Any) -> "GuideDetector":
         return cls(
-            model_path=cfg.resolve_model_path(),
+            model_paths=cfg.resolve_model_paths(),
             labels_path=cfg.labels_path or None,
             conf_threshold=cfg.conf_threshold,
             nms_threshold=cfg.nms_threshold,
             input_size=cfg.input_size,
             aruco_enabled=cfg.aruco_enabled,
             aruco_dict=cfg.aruco_dict,
+            threads=getattr(cfg, "model_threads", 2),
         )
+
+    # -- choosing between the original and the new model --------------------
+    def labels_for(self, path: Path) -> list[str]:
+        if path == self.model_path:
+            return list(self.labels)
+        return load_labels(path, self.labels_path if path == self.model_paths[0] else None)
+
+    def all_labels(self) -> set[str]:
+        """Everything any known model can see (used to understand requests)."""
+        out: set[str] = set(self.labels)
+        for p in self.model_paths:
+            out.update(self.labels_for(p))
+        return out
+
+    def role(self, path: Path | None = None) -> str:
+        path = path or self.model_path
+        if path is None:
+            return "none"
+        return "new" if path.stem.startswith("guide_vision") else "original"
+
+    def prepare_for(self, labels: set[str]) -> bool:
+        """Make sure the active model can see one of ``labels``.
+
+        Keeps the active (original-first) model when it can; otherwise loads
+        the first known model that can, releasing the current one. Returns
+        False if no model can see any of them.
+        """
+        labels = set(labels)
+        if not labels:
+            return True
+        if self.has_model and labels & set(self.labels):
+            return True
+        for path in self.model_paths:
+            if path != self.model_path and labels & set(self.labels_for(path)):
+                self._switch(path)
+                return self.has_model
+        return False
+
+    def use_primary(self) -> None:
+        """Go back to the preferred (original) model, if another one is active."""
+        if self.model_paths and self.model_path != self.model_paths[0]:
+            self._switch(self.model_paths[0])
+
+    def _release(self) -> None:
+        if self._rknn is not None:
+            try:
+                self._rknn.release()
+            except Exception:
+                pass
+        self._rknn = self._ort = self._net = None
+        self._ort_input = None
+        self.backend = "none"
+
+    def _switch(self, path: Path) -> None:
+        with self._lock:
+            logger.info("Switching vision model %s -> %s", self.model_path, path)
+            self._release()
+            self.model_path = path
+            self.input_size = self.default_input_size
+            self.labels = load_labels(path, self.labels_path if path == self.model_paths[0] else None)
+            self._load_model()
 
     # -- loading -----------------------------------------------------------
     def _load_model(self) -> None:
@@ -327,7 +410,12 @@ class GuideDetector:
             try:
                 import onnxruntime as ort  # type: ignore
 
-                self._ort = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+                opts = ort.SessionOptions()
+                opts.intra_op_num_threads = self.threads   # low power: few cores
+                opts.inter_op_num_threads = 1
+                opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                self._ort = ort.InferenceSession(str(path), sess_options=opts,
+                                                 providers=["CPUExecutionProvider"])
                 inp = self._ort.get_inputs()[0]
                 self._ort_input = inp.name
                 self._adopt_model_metadata(inp.shape, self._ort.get_modelmeta().custom_metadata_map)
@@ -382,6 +470,9 @@ class GuideDetector:
     def info(self) -> dict[str, Any]:
         return {
             "model": str(self.model_path) if self.model_path else None,
+            "role": self.role(),
+            "known_models": [p.name for p in self.model_paths],
+            "threads": self.threads,
             "backend": self.backend,
             "classes": len(self.labels),
             "input_size": self.input_size,
@@ -393,11 +484,12 @@ class GuideDetector:
         if frame is None:
             return []
         results: list[Detection] = []
-        if self.has_model:
-            try:
-                results.extend(self._detect_yolo(frame))
-            except Exception as exc:
-                logger.error("YOLO inference failed: %s", exc)
+        with self._lock:
+            if self.has_model:
+                try:
+                    results.extend(self._detect_yolo(frame))
+                except Exception as exc:
+                    logger.error("YOLO inference failed: %s", exc)
         results.extend(self.detect_markers(frame))
         return results
 
