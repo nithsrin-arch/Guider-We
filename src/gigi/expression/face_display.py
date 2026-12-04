@@ -149,6 +149,11 @@ class Face:
         """
         print("Initiliazing face ...")
         self.IMAGE_OPTION = IMAGE_OPTION
+        # Guider-We: the default face is the eyes-only "guider" face (no nose or
+        # lips). GIGI_FACE=fuzzy (or another character) restores another face.
+        face_override = os.environ.get("GIGI_FACE", "guider").strip()
+        if character == "fuzzy" and face_override in characters:
+            character = face_override
         self.character = characters[character]
         self.show_face = True
         self.face_running = True

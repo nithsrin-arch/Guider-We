@@ -101,6 +101,26 @@ CHARACTERS: Dict[str, Dict[str, Any]] = {
             "Nose": [("idle", [1])],
         },
     },
+    # Guider-We: binocular eyes only (no nose, no lips). Frames are generated
+    # by tools/make_binocular_face.py with the same frame meanings as "fuzzy";
+    # the eyes use the top 85 % so they sit near the middle of the screen.
+    "guider": {
+        "name": "guider",
+        "base_image_name": "guider face.",
+        "part_slices": {"Eyes": [0, 0.85], "Nose": [0.85, 0.92], "Mouth": [0.92, 1]},
+        "part_sequence": {
+            "Eyes": [
+                ("idle", [1]),
+                ("blink", list(range(1, 8))),
+                ("look_right", [10, 11]),
+                ("look_left", [12, 13]),
+                ("look_down", [15]),
+                ("look_up", [14]),
+            ],
+            "Mouth": [("idle", [1]), ("talk", list(range(1, 5))), ("smile", [8, 9])],
+            "Nose": [("idle", [1])],
+        },
+    },
     "tutti": {
         "name": "tutti",
         "base_image_name": "tutti face.00",
