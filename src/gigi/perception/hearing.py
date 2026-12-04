@@ -784,6 +784,16 @@ class Hearing:
         """
         import time
         time.sleep(0.15)
+        # Guider-We: a connected AirPods/headset in call ("talk") mode is the
+        # microphone; otherwise the robot's own microphone below is used.
+        try:
+            from gigi.hardware import headset as _headset
+
+            headset_stream = _headset.open_input_stream(INPUT_SAMPLE_RATE, callback, 8192)
+            if headset_stream is not None:
+                return headset_stream
+        except Exception as e:
+            print(f"[Hearing] Headset microphone check failed: {e}")
         with self.stream_lock:
             stream = None
             try:

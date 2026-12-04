@@ -340,6 +340,15 @@ HCI; if *Talk & hear* connects but the robot hears nothing, use *Hear only*
 and the robot's microphone. The robot's Bluetooth link to your computer and
 the AirPods share one radio, so audio can occasionally stutter.
 
+**AirPods microphone.** In *🎙️ Talk & hear* mode the robot listens through
+the AirPods microphone in every activity: `Hearing._open_input_stream`
+records with `arecord -D plug:'bluealsa:DEV=<mac>,PROFILE=sco'` (the same
+device naming as playback) and feeds the original speech recogniser. If the
+call channel is not available it prints `[Headset] AirPods microphone not
+available` and uses the robot's own microphone. *Hear only* (stereo) has no
+microphone – that is a Bluetooth limit: AirPods can't send the mic while
+playing stereo music sound.
+
 ## Binocular eyes on the face screen
 
 The face now always shows **binocular eyes** (every activity and the idle
@@ -405,11 +414,39 @@ At the new rates this is roughly 60 % less detection CPU while guiding and
 Lower `fps` further if the robot still browns out; a weak battery remains the
 most likely cause of sudden power-offs.
 
+## Directions in steps and avoiding people
+
+Distance comes from the camera picture: the detector's box height is
+compared with the object's usual size (a door is ~2 m tall, a person ~1.7 m),
+`distance = real height × focal length / box height`, and turned into steps
+(`step_length_m`, 0.7 m). `camera_hfov_deg` (66°) is your camera's horizontal
+field of view – set it from the camera's data sheet for better numbers.
+Examples of what the robot says:
+
+* "I can see the door. The door is about 25 steps away. Go straight."
+* "The door is about 11 steps away, on your left. Go straight about 10 steps,
+  then turn left and walk about 5 steps."
+* "Turn a little right. The door is about 6 steps away on your right."
+* "There is a person in front of you, about 5 steps away. Move a little to
+  your left to avoid them." (people: voice only, no tap)
+* "Stop! Stop! Stop! There is a person in front of you, very close. Step to
+  your right to avoid them."
+
+It steps around obstacles (people, chairs, benches, bins, cones, poles …) on
+the free side, and when both sides are free, on the side the destination is.
+Full directions are spoken when they change (e.g. every few steps); in
+between, a short reminder ("Keep going straight, about 12 steps to the door.").
+The camera only sees what is in front of it – a door around a corner can't be
+counted; the robot then asks you to turn slowly until it sees it.
+
+App buttons (*Test tap*, *Pat*, *Warn*, camera on/off, *Stop*) are handled on
+their own thread, so they work at once even while the robot is listening.
+
 ## Tuning
 
 `data/guide/config.json` (or the app's settings card): `arrival_area`
 (bigger = must get closer before the pat), `center_tolerance`,
-`speak_interval`, `hazard_cooldown`, `camera_facing`, `pat_motor`
+`speak_interval`, `hazard_cooldown`, `camera_facing`, `camera_hfov_deg`, `step_length_m`, `pat_motor`
 (right-arm joint), `places`, `use_llm`, `fps`, `idle_fps`, `model_threads`,
 `skip_static_frames`.
 

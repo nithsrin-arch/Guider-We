@@ -113,27 +113,18 @@ def microphone_available() -> bool:
 
 
 def use_headset_mic(robot_module: Any) -> bool:
-    """Prefer a connected Bluetooth headset's microphone (AirPods "talk" mode).
+    """Use a connected Bluetooth headset's microphone (AirPods in "talk" mode).
 
-    The original Hearing picks the first USB microphone; this makes it pick
-    the headset first when one is connected, and keeps hearing on even if no
-    USB microphone is plugged in. Returns True if the headset mic will be used.
+    The original Hearing records through ``gigi.hardware.headset`` whenever a
+    headset in call mode is connected (see ``Hearing._open_input_stream``), so
+    here hearing only has to stay switched on even without a USB microphone.
+    Returns True if the headset mic will be used.
     """
     try:
         from gigi.hardware import headset
 
-        if headset.headset_input_index() is None:
+        if headset.mic_state() is None:
             return False
-        import gigi.perception.hearing as hearing
-
-        original = getattr(hearing.Hearing, "_guider_original_mic", None) or hearing.Hearing.get_usb_microphone
-
-        def pick_microphone(self: Any) -> int | None:
-            idx = headset.headset_input_index()
-            return idx if idx is not None else original(self)
-
-        hearing.Hearing._guider_original_mic = original
-        hearing.Hearing.get_usb_microphone = pick_microphone
         if not getattr(robot_module, "HAS_HEARING", True):
             robot_module.HAS_HEARING = True
         logger.info("Using the Bluetooth headset microphone.")
@@ -403,7 +394,8 @@ class GuideSession:
         self.control = control
         self.dialogue = GuideDialogue(self.cfg.use_llm)
         self.mirror = str(self.cfg.camera_facing).lower() == "user"
-        self.hazards = HazardAssessor(self.cfg.hazard_cooldown, mirror=self.mirror)
+        self.hazards = HazardAssessor(self.cfg.hazard_cooldown, mirror=self.mirror,
+                                      hfov_deg=self.cfg.camera_hfov_deg, step_length=self.cfg.step_length_m)
         self.feedback = FeedbackController(io.movement, self.cfg,
                                            on_event=lambda kind, detail: self.reporter.emit(kind, detail=detail))
         self.state = "conversation"
@@ -436,6 +428,11 @@ class GuideSession:
         self._last_infer = 0.0
         self.skipped_frames = 0
         self._perception: threading.Thread | None = None
+        # App commands are read by their own thread, so a tap or pat from the
+        # website happens at once even while the robot is listening/speaking.
+        self._control_thread: threading.Thread | None = None
+        self._deferred: "queue.Queue[dict[str, Any]]" = queue.Queue()
+        self._control_lock = threading.Lock()
 
     # -- helpers ----------------------------------------------------------------
     def set_state(self, state: str) -> None:
@@ -450,6 +447,13 @@ class GuideSession:
         self._last_speak = time.time()
         self.reporter.emit("said", text=text)
         self.io.say(text)
+
+    def _target_side(self) -> str:
+        """Side the destination is on ("left"/"right"/""), to pass obstacles that way."""
+        g = self.last_guidance
+        if g is None or g.phase != "guiding" or g.direction in ("", "straight"):
+            return ""
+        return g.direction.split()[-1]
 
     def detections(self) -> tuple[list[Detection], int]:
         with self._dets_lock:
@@ -581,7 +585,7 @@ class GuideSession:
             last = now
             if self.cfg.hazards_enabled and self.state not in ("stopped",):
                 ignore = self.navigator.target.labels if self.navigator else set()
-                hz = self.hazards.assess(dets, now, ignore_labels=ignore)
+                hz = self.hazards.assess(dets, now, ignore_labels=ignore, prefer_side=self._target_side())
                 if hz is not None:
                     if hz.severity == "emergency" and hz.tap:
                         self.feedback.tap()  # immediate, independent of speech
@@ -597,7 +601,7 @@ class GuideSession:
             self._det_seq += 1
         if self.cfg.hazards_enabled:
             ignore = self.navigator.target.labels if self.navigator else set()
-            hz = self.hazards.assess(dets, ignore_labels=ignore)
+            hz = self.hazards.assess(dets, ignore_labels=ignore, prefer_side=self._target_side())
             if hz is not None:
                 if hz.severity == "emergency" and hz.tap:
                     self.feedback.tap()
@@ -690,10 +694,65 @@ class GuideSession:
             self.say("Ending guide mode. Goodbye!")
             self.stop()
 
-    def poll_control(self) -> None:
+    # Commands that must not wait for the robot to finish listening or talking.
+    IMMEDIATE_ACTIONS = ("pat", "tap", "warn", "camera", "stop", "quit", "end")
+
+    def handle_immediate(self, cmd: dict[str, Any]) -> bool:
+        """Run a time-critical app command right away (any thread).
+
+        Returns False when the command should wait for the main loop.
+        """
+        action = str(cmd.get("action", "")).lower()
+        if action not in self.IMMEDIATE_ACTIONS:
+            return False
+        self.reporter.emit("control", action=action)
+        if action == "pat":
+            self.feedback.pat()
+        elif action == "tap":
+            self.feedback.tap()
+        elif action == "warn":
+            self.feedback.tap()                         # hand first, at once
+            self._deferred.put({"action": "say", "text": STOP_WARNING})
+        elif action == "camera":
+            self.handle_control(cmd)
+        else:                                           # stop / quit / end
+            self._deferred.put(cmd)
+        return True
+
+    def _read_controls(self) -> None:
+        """Read new app commands: urgent ones run now, the rest wait for the main loop."""
         if self.control is None:
             return
-        for cmd in self.control.poll():
+        with self._control_lock:
+            cmds = self.control.poll()
+        for cmd in cmds:
+            try:
+                if not self.handle_immediate(cmd):
+                    self._deferred.put(cmd)
+            except Exception as exc:
+                logger.error("Control command %s failed: %s", cmd, exc)
+
+    def _control_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._read_controls()
+            except Exception as exc:
+                logger.error("Control reader failed: %s", exc)
+            self._stop.wait(0.1)
+
+    def start_control_thread(self) -> None:
+        if self.control is None or self._control_thread is not None:
+            return
+        self._control_thread = threading.Thread(target=self._control_loop, name="guide-control", daemon=True)
+        self._control_thread.start()
+
+    def poll_control(self) -> None:
+        self._read_controls()
+        while True:
+            try:
+                cmd = self._deferred.get_nowait()
+            except queue.Empty:
+                return
             try:
                 self.handle_control(cmd)
             except Exception as exc:
@@ -847,8 +906,13 @@ class GuideSession:
         since = time.time() - self._last_speak
         if update.phase == "searching":
             speak = since >= 2 * self.cfg.speak_interval
+        elif update.changed:
+            speak = True
         else:
-            speak = update.changed or since >= self.cfg.speak_interval
+            speak = since >= self.cfg.speak_interval
+            if speak and update.short:
+                self.say(update.short)        # short reminder; full directions when they change
+                return
         if speak:
             self.say(update.message)
 
@@ -870,6 +934,7 @@ class GuideSession:
                            feedback=self.feedback.info())
         self._perception = threading.Thread(target=self._perception_loop, name="guide-perception", daemon=True)
         self._perception.start()
+        self.start_control_thread()
         self.publish(force=True)
         if not getattr(self.io, "hearing_available", True):
             self.reporter.emit("no_microphone")
@@ -914,6 +979,8 @@ class GuideSession:
         self._stop.set()
         if self._perception is not None:
             self._perception.join(timeout=2.0)
+        if self._control_thread is not None:
+            self._control_thread.join(timeout=1.0)
         self.feedback.stop()
         self.state = "stopped"
         self.reporter.emit("stopped")

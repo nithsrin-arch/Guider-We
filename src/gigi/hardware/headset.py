@@ -664,11 +664,110 @@ def speaker_muted() -> bool:
     return bool(st is not None and not st.get("mirror", True))
 
 
-def headset_input_index() -> int | None:
-    """sounddevice/PortAudio index of the headset microphone, if usable."""
+def mic_state() -> dict[str, Any] | None:
+    """The headset whose microphone should be used now (call/"talk" mode), or None."""
     st = active()
     if st is None or st.get("mode", "talk") != "talk" or st.get("active_profile", "sco") != "sco":
-        return None   # no call audio -> the robot's own microphone is used
+        return None   # "Hear only" (A2DP) has no microphone -> the robot's own microphone is used
+    return st
+
+
+def input_device(st: dict[str, Any]) -> str:
+    """ALSA capture device of the headset microphone (same naming as playback)."""
+    return f"plug:'bluealsa:DEV={st['mac']},PROFILE=sco'"
+
+
+class HeadsetInputStream:
+    """Microphone stream from the headset, shaped like ``sounddevice.InputStream``.
+
+    ``arecord`` reads the AirPods microphone through BlueALSA (the same ALSA
+    device naming that made playback work), so it does not depend on
+    PortAudio listing the headset. Each block is passed to ``callback`` as
+    ``callback(indata[frames, 1] int16, frames, None, None)``.
+    """
+
+    def __init__(self, proc: subprocess.Popen, callback: Any, blocksize: int) -> None:
+        self.proc = proc
+        self.callback = callback
+        self.blocksize = max(256, int(blocksize))
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    def _reader(self) -> None:
+        import numpy as np
+
+        need = self.blocksize * 2
+        out = self.proc.stdout
+        while not self._stop.is_set() and out is not None:
+            data = out.read(need)
+            if not data:
+                break
+            usable = len(data) - (len(data) % 2)
+            block = np.frombuffer(data[:usable], dtype=np.int16).reshape(-1, 1)
+            try:
+                self.callback(block, len(block), None, None)
+            except Exception:
+                pass
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._reader, name="headset-mic", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def close(self) -> None:
+        self._stop.set()
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=2)
+            except Exception:
+                self.proc.kill()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+
+    @property
+    def active(self) -> bool:
+        return self.proc.poll() is None and not self._stop.is_set()
+
+    def __enter__(self) -> "HeadsetInputStream":
+        self.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+
+def open_input_stream(samplerate: int, callback: Any, blocksize: int = 8192,
+                      probe_seconds: float = 0.6) -> HeadsetInputStream | None:
+    """Start recording from the headset microphone, or return None to use the robot's mic."""
+    st = mic_state()
+    if st is None or shutil.which("arecord") is None:
+        return None
+    cmd = ["arecord", "-q", "-D", input_device(st), "-f", "S16_LE", "-r", str(int(samplerate)),
+           "-c", "1", "-t", "raw"]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        return None
+    time.sleep(probe_seconds)          # a missing call-audio channel fails at once
+    if proc.poll() is not None:
+        err = (proc.stderr.read() if proc.stderr else b"").decode(errors="replace").strip()
+        print(f"[Headset] AirPods microphone not available ({err[-200:] or 'arecord exited'}); "
+              "using the robot microphone.")
+        return None
+    print(f"[Headset] Listening through the {st.get('name') or 'headset'} microphone.")
+    return HeadsetInputStream(proc, callback, blocksize)
+
+
+def headset_input_index() -> int | None:
+    """sounddevice/PortAudio index of the headset microphone, if PortAudio lists it."""
+    if mic_state() is None:
+        return None
     try:
         import sounddevice as sd  # type: ignore
 

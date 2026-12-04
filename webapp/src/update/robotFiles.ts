@@ -26,6 +26,7 @@ import f18 from '../../../src/gigi/expression/binocular_eyes.py?raw';
 import f19 from '../../../src/gigi/expression/face_display.py?raw';
 import f20 from '../../../src/gigi/expression/face_definitions.py?raw';
 import f21 from '../../../tools/make_binocular_face.py?raw';
+import f22 from '../../../src/gigi/perception/hearing.py?raw';
 
 // Eyes-only "guider" face frames (binary PNGs: sent as bytes, never as text).
 import g1 from '../../../Assets/face/guider face.001.png?url';
@@ -76,5 +77,6 @@ export const ROBOT_UPDATE_FILES: RobotFile[] = [
   { path: 'src/gigi/expression/face_display.py', content: f19 },
   { path: 'src/gigi/expression/face_definitions.py', content: f20 },
   { path: 'tools/make_binocular_face.py', content: f21 },
+  { path: 'src/gigi/perception/hearing.py', content: f22 },
   ...FACE_FRAMES.map((url, i) => ({ path: `Assets/face/guider face.${String(i + 1).padStart(3, '0')}.png`, url })),
 ];
