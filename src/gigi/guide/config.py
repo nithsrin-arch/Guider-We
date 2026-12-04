@@ -99,6 +99,8 @@ class GuideConfig:
     arrival_frames: int = 4              # consecutive frames needed to confirm arrival
     lost_frames: int = 15                # frames without target before "I lost it"
     speak_interval: float = 3.0          # seconds between repeated directions
+    camera_hfov_deg: float = 66.0        # camera's horizontal field of view (for distance in steps)
+    step_length_m: float = 0.7           # one walking step, metres
 
     # --- Face ---------------------------------------------------------------
     eyes_enabled: bool = True            # binocular eyes on the face screen that look at what the camera sees

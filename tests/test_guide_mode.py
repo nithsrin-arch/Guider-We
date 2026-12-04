@@ -183,7 +183,7 @@ class TestHazards(unittest.TestCase):
         session.step_perception_once()
         session.tick()
         self.assertEqual(hand_kinds(session), [])
-        self.assertTrue(any("right in front of you" in s for s in sio.spoken))
+        self.assertTrue(any("person in front of you" in s and "to avoid them" in s for s in sio.spoken))
         session.shutdown()
 
     def test_small_or_ignored_objects(self):
@@ -700,6 +700,75 @@ class TestBinocularEyes(unittest.TestCase):
         session.shutdown()
 
 
+class TestStepsAndAvoidance(unittest.TestCase):
+    """Directions in steps ("25 steps, go straight, then turn left") and obstacle avoidance."""
+
+    def test_distance_from_known_size(self):
+        from gigi.guide.navigator import estimate_distance_m, focal_px
+        f = focal_px(W, 66.0)
+        h_px = 2.0 * f / 10.0                      # a 2 m door 10 m away
+        d = Detection("door", 0.9, (300, 100, 40, int(h_px)), (W, H))
+        self.assertAlmostEqual(estimate_distance_m(d, 66.0), 10.0, delta=0.3)
+        self.assertIsNone(estimate_distance_m(Detection("zebra", 0.9, (1, 2, 3, 4), (W, H))))
+
+    def nav_update(self, d, frames=3):
+        from gigi.guide.navigator import Navigator
+        nav = Navigator(TargetSpec("door", {"door"}))
+        for _ in range(frames):
+            u = nav.update([d])
+        return u
+
+    def test_far_door_straight_ahead_in_steps(self):
+        from gigi.guide.navigator import focal_px
+        f = focal_px(W, 66.0)
+        h = int(2.0 * f / 17.5)                    # 17.5 m = 25 steps
+        u = self.nav_update(Detection("door", 0.9, (W // 2 - 10, 60, 20, h), (W, H)))
+        self.assertEqual(u.direction, "straight")
+        self.assertEqual(u.steps, 25)
+        self.assertIn("about 25 steps away. Go straight", u.message)
+
+    def test_door_off_to_the_side_go_straight_then_turn(self):
+        from gigi.guide.navigator import focal_px
+        f = focal_px(W, 66.0)
+        h = int(2.0 * f / 8.0)                     # 8 m away, far to the left
+        u = self.nav_update(Detection("door", 0.9, (int(W * 0.05), 80, 20, h), (W, H)))
+        self.assertEqual(u.direction, "left")
+        self.assertRegex(u.message, r"Go straight about \d+ steps, then turn left and walk about \d+ steps")
+        self.assertTrue(u.short.startswith("Go straight about"))
+
+    def test_person_ahead_says_steps_and_side(self):
+        a = HazardAssessor()
+        hz = a.assess([det("person", 0.60, 0.5, 0.15, 0.45)], now=0)   # a bit right of centre
+        self.assertEqual(hz.move, "left")
+        self.assertIsNotNone(hz.steps)
+        self.assertIn("Move a little to your left to avoid them", hz.message)
+        hz = HazardAssessor().assess([det("person", 0.40, 0.5, 0.15, 0.45)], now=0)
+        self.assertEqual(hz.move, "right")
+
+    def test_centred_obstacle_passes_on_the_destination_side(self):
+        a = HazardAssessor()
+        hz = a.assess([det("person", 0.5, 0.5, 0.15, 0.45)], now=0, prefer_side="left")
+        self.assertEqual(hz.move, "left")
+        hz = HazardAssessor().assess([det("person", 0.5, 0.5, 0.15, 0.45)], now=0, prefer_side="right")
+        self.assertEqual(hz.move, "right")
+
+    def test_very_close_person_is_stop_warning(self):
+        hz = HazardAssessor().assess([det("person", 0.5, 0.5, 0.5, 0.9)], now=0)
+        self.assertEqual(hz.severity, "emergency")
+        self.assertTrue(hz.message.startswith("Stop! Stop! Stop!"))
+        self.assertFalse(hz.tap)
+
+    def test_app_tap_runs_while_the_robot_is_listening(self):
+        session, sio = make_session([[]])
+        session.start()
+        append_control({"action": "tap"}, session.control.path)
+        deadline = __import__("time").time() + 2
+        while not hand_kinds(session) and __import__("time").time() < deadline:
+            __import__("time").sleep(0.05)              # main loop is NOT ticking (as when listening)
+        self.assertEqual(hand_kinds(session), ["tap"])
+        session.shutdown()
+
+
 class TestGuiderFace(unittest.TestCase):
     """Eyes-only face: no nose, no lips."""
 
@@ -952,6 +1021,64 @@ class TestHeadsetProfiles(unittest.TestCase):
             self.assertNotIn("active_profile", hs.load_state())       # re-checked after a mode change
         finally:
             del os.environ["GIGI_HEADSET_DIR"]
+
+    def _fake_arecord(self, body):
+        d = tempfile.mkdtemp()
+        path = Path(d) / "arecord"
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+        return d
+
+    def test_airpods_microphone_feeds_hearing(self):
+        import gigi.hardware.headset as hs
+
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        old_path = os.environ["PATH"]
+        # Fake arecord: prints its arguments to a file, then streams silence.
+        bindir = self._fake_arecord('echo "$@" > "$(dirname "$0")/args"; exec cat /dev/zero')
+        os.environ["PATH"] = bindir + os.pathsep + old_path
+        try:
+            hs.save_state({"mac": self.MAC, "name": "AirPods", "mode": "talk", "enabled": True,
+                           "active_profile": "sco"})
+            blocks = []
+            stream = hs.open_input_stream(48000, lambda data, n, t, st: blocks.append((data.shape, data.dtype)),
+                                          blocksize=1024, probe_seconds=0.2)
+            self.assertIsNotNone(stream)
+            with stream:
+                deadline = __import__("time").time() + 2
+                while len(blocks) < 3 and __import__("time").time() < deadline:
+                    __import__("time").sleep(0.02)
+            self.assertGreaterEqual(len(blocks), 3)
+            self.assertEqual(blocks[0], ((1024, 1), np.dtype("int16")))
+            args = (Path(bindir) / "args").read_text()
+            self.assertIn(f"bluealsa:DEV={self.MAC},PROFILE=sco", args)
+            self.assertIn("-r 48000", args)
+            self.assertFalse(stream.active)
+            # "Hear only" (A2DP) has no microphone: the robot's own mic is used.
+            hs.save_state({"mac": self.MAC, "mode": "listen", "enabled": True, "active_profile": "a2dp"})
+            self.assertIsNone(hs.open_input_stream(48000, lambda *a: None, probe_seconds=0.1))
+        finally:
+            os.environ["PATH"] = old_path
+            del os.environ["GIGI_HEADSET_DIR"]
+
+    def test_airpods_microphone_falls_back_when_unavailable(self):
+        import gigi.hardware.headset as hs
+
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        old_path = os.environ["PATH"]
+        os.environ["PATH"] = self._fake_arecord('echo "PCM not found" >&2; exit 1') + os.pathsep + old_path
+        try:
+            hs.save_state({"mac": self.MAC, "mode": "talk", "enabled": True, "active_profile": "sco"})
+            self.assertIsNone(hs.open_input_stream(48000, lambda *a: None, probe_seconds=0.3))
+        finally:
+            os.environ["PATH"] = old_path
+            del os.environ["GIGI_HEADSET_DIR"]
+
+    def test_hearing_uses_the_headset_stream_first(self):
+        src = (PROJECT_ROOT / "src/gigi/perception/hearing.py").read_text()
+        i = src.index("def _open_input_stream")
+        body = src[i:i + 3000]
+        self.assertLess(body.index("_headset.open_input_stream"), body.index("sd.InputStream("))
 
 
 class TestDialogue(unittest.TestCase):

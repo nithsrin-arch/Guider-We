@@ -99,6 +99,77 @@ def resolve_target(name: str, places: dict[str, Any] | None = None,
 
 
 # --------------------------------------------------------------------------
+# Distance in steps (one camera, known object sizes)
+# --------------------------------------------------------------------------
+
+# Typical real height in metres of things the detector finds. The distance is
+# real height x focal length / height in pixels, so it needs no depth camera.
+KNOWN_HEIGHTS_M: dict[str, float] = {
+    "door": 2.0, "elevator": 2.1, "person": 1.7, "refrigerator": 1.75, "bus": 3.0, "truck": 3.0,
+    "car": 1.5, "motorcycle": 1.1, "bicycle": 1.05, "chair": 0.9, "bench": 0.85, "couch": 0.85,
+    "dining table": 0.75, "table": 0.75, "toilet": 0.75, "bed": 0.6, "tv": 0.6, "stop sign": 0.75,
+    "traffic light": 0.9, "trash can": 0.9, "potted plant": 0.6, "fire hydrant": 0.75, "dog": 0.6,
+    "backpack": 0.45, "suitcase": 0.65, "exit sign": 0.25, "parking meter": 1.4, "street light": 4.0,
+    "construction cone": 0.7, "wet floor sign": 0.6, "wheelchair": 0.95, "sink": 0.25, "laptop": 0.25,
+    "bottle": 0.25, "cup": 0.1, "book": 0.23, "handbag": 0.3, "clock": 0.3, "vase": 0.3,
+}
+# Widths, used when the top or bottom of the object is cut off by the picture.
+KNOWN_WIDTHS_M: dict[str, float] = {
+    "door": 0.9, "elevator": 1.1, "person": 0.5, "refrigerator": 0.8, "car": 1.8, "bus": 2.5,
+    "truck": 2.5, "chair": 0.5, "bench": 1.5, "couch": 2.0, "dining table": 1.4, "table": 1.4,
+    "toilet": 0.4, "bed": 1.6, "tv": 1.0, "stop sign": 0.75,
+}
+
+
+def focal_px(frame_width: int, hfov_deg: float) -> float:
+    import math
+
+    return (max(1, frame_width) / 2.0) / math.tan(math.radians(max(10.0, min(170.0, hfov_deg))) / 2.0)
+
+
+def estimate_distance_m(det: Detection, hfov_deg: float = 66.0) -> float | None:
+    """Rough distance to ``det`` in metres, or ``None`` for unknown object sizes."""
+    x, y, w, h = det.box
+    fw, fh = det.frame_size
+    f = focal_px(fw, hfov_deg)
+    real_h = KNOWN_HEIGHTS_M.get(det.label)
+    real_w = KNOWN_WIDTHS_M.get(det.label)
+    cut_vertically = y <= 2 or y + h >= fh - 2
+    cut_sideways = x <= 2 or x + w >= fw - 2
+    if real_h is not None and h > 0 and (not cut_vertically or real_w is None or cut_sideways or w <= 0):
+        return real_h * f / h
+    if real_w is not None and w > 0:
+        return real_w * f / w
+    return None
+
+
+def bearing_rad(offset: float, hfov_deg: float = 66.0) -> float:
+    """Angle to an object from its horizontal offset (-1..1) in the picture."""
+    import math
+
+    return math.atan(offset * math.tan(math.radians(hfov_deg) / 2.0))
+
+
+def to_steps(metres: float, step_length: float = 0.7) -> int:
+    return max(1, int(round(metres / max(0.2, step_length))))
+
+
+def steps_text(n: int) -> str:
+    return "one step" if n <= 1 else f"{n} steps"
+
+
+def step_bucket(n: int | None) -> int | None:
+    """Coarse step count, so directions are repeated only when it really changes."""
+    if n is None:
+        return None
+    if n <= 5:
+        return n
+    if n <= 20:
+        return (n // 3) * 3
+    return (n // 5) * 5
+
+
+# --------------------------------------------------------------------------
 # Guidance
 # --------------------------------------------------------------------------
 
@@ -112,12 +183,16 @@ class GuidanceUpdate:
     area: float = 0.0
     changed: bool = False         # instruction differs from the previous one
     target: dict[str, Any] | None = None
+    steps: int | None = None      # estimated steps to the target (None = size unknown)
+    metres: float | None = None
+    short: str = ""               # shorter reminder spoken between full instructions
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "phase": self.phase, "direction": self.direction, "distance": self.distance,
             "message": self.message, "offset": round(self.offset, 3), "area": round(self.area, 4),
-            "target": self.target,
+            "target": self.target, "steps": self.steps,
+            "metres": round(self.metres, 1) if self.metres is not None else None,
         }
 
 
@@ -126,8 +201,11 @@ class Navigator:
 
     def __init__(self, target: TargetSpec, center_tolerance: float = 0.15, arrival_area: float = 0.16,
                  arrival_frames: int = 4, lost_frames: int = 15, mirror: bool = False,
-                 smoothing: float = 0.5) -> None:
+                 smoothing: float = 0.5, hfov_deg: float = 66.0, step_length: float = 0.7) -> None:
         self.target = target
+        self.hfov_deg = hfov_deg
+        self.step_length = step_length
+        self._metres: float | None = None
         self.center_tolerance = center_tolerance
         self.arrival_area = arrival_area
         self.arrival_frames = max(1, arrival_frames)
@@ -145,7 +223,9 @@ class Navigator:
     @classmethod
     def from_config(cls, target: TargetSpec, cfg: Any) -> "Navigator":
         return cls(target, cfg.center_tolerance, cfg.arrival_area, cfg.arrival_frames,
-                   cfg.lost_frames, mirror=(str(cfg.camera_facing).lower() == "user"))
+                   cfg.lost_frames, mirror=(str(cfg.camera_facing).lower() == "user"),
+                   hfov_deg=float(getattr(cfg, "camera_hfov_deg", 66.0)),
+                   step_length=float(getattr(cfg, "step_length_m", 0.7)))
 
     def _pick(self, detections: Sequence[Detection]) -> Detection | None:
         hits = [d for d in detections if self.target.matches(d)]
@@ -178,7 +258,7 @@ class Navigator:
             phase = "lost" if self._ever_seen and self._missing >= self.lost_frames else "searching"
             if phase == "lost":
                 # Forget the old position so the next sighting starts fresh.
-                self._offset = self._area = None
+                self._offset = self._area = self._metres = None
             msg = (f"I lost the {self.target.name}. Please turn slowly so I can look around."
                    if phase == "lost" else f"Looking for the {self.target.name}. Turn slowly, please.")
             key = (phase, "", "")
@@ -186,9 +266,13 @@ class Navigator:
             self._last_key = key
             return GuidanceUpdate(phase, message=msg, changed=changed, target=self.target.to_dict())
 
+        first_sight = self._offset is None
         self._ever_seen = True
         self._missing = 0
         a = self.alpha
+        metres = estimate_distance_m(det, self.hfov_deg)
+        if metres is not None:
+            self._metres = metres if self._metres is None else a * metres + (1 - a) * self._metres
         self._offset = det.center_offset if self._offset is None else a * det.center_offset + (1 - a) * self._offset
         self._area = det.area_ratio if self._area is None else a * det.area_ratio + (1 - a) * self._area
 
@@ -209,18 +293,51 @@ class Navigator:
                                   f"You have reached the {self.target.name}!",
                                   self._offset, self._area, changed, self.target.to_dict())
 
-        if direction == "straight":
-            msg = {"far": f"The {self.target.name} is straight ahead. Walk forward.",
-                   "getting closer": "Keep going straight, you are getting closer.",
-                   "near": "Almost there. A few more small steps."}[distance]
+        name = self.target.name
+        steps = to_steps(self._metres, self.step_length) if self._metres is not None else None
+        side = direction.split()[-1] if direction != "straight" else ""
+        if steps is None:
+            if direction == "straight":
+                msg = {"far": f"The {name} is straight ahead. Walk forward.",
+                       "getting closer": "Keep going straight, you are getting closer.",
+                       "near": "Almost there. A few more small steps."}[distance]
+            else:
+                turn = direction.replace("slightly", "a little")
+                msg = f"Turn {turn}. The {name} is {'close' if distance == 'near' else 'ahead'} on your {side}."
+            short = msg
         else:
-            turn = direction.replace("slightly", "a little")
-            msg = f"Turn {turn}. The {self.target.name} is {'close' if distance == 'near' else 'ahead'} on your {direction.split()[-1]}."
-        key = ("guiding", direction, distance)
+            msg, short = self._step_directions(name, direction, side, steps)
+        if first_sight:
+            msg = f"I can see the {name}. {msg}"
+        key = ("guiding", direction, distance if steps is None else str(step_bucket(steps)))
         changed = key != self._last_key
         self._last_key = key
         return GuidanceUpdate("guiding", direction, distance, msg, self._offset, self._area,
-                              changed, self.target.to_dict())
+                              changed, self.target.to_dict(), steps, self._metres, short)
+
+    def _step_directions(self, name: str, direction: str, side: str, steps: int) -> tuple[str, str]:
+        """Spoken directions with step counts: (full instruction, short reminder)."""
+        import math
+
+        if direction == "straight":
+            if steps <= 3:
+                return (f"Almost there. The {name} is about {steps_text(steps)} straight ahead.",
+                        f"About {steps_text(steps)} more.")
+            return (f"The {name} is about {steps_text(steps)} away. Go straight.",
+                    f"Keep going straight, about {steps_text(steps)} to the {name}.")
+        offset = -self._offset if self.mirror else self._offset
+        ang = abs(bearing_rad(offset, self.hfov_deg))
+        metres = self._metres or 0.0
+        ahead = to_steps(metres * math.cos(ang), self.step_length)
+        across = to_steps(metres * math.sin(ang), self.step_length)
+        if metres * math.sin(ang) >= 1.2 and ahead >= 3:
+            # Far off to one side: walk up to it first, then turn.
+            return (f"The {name} is about {steps_text(steps)} away, on your {side}. "
+                    f"Go straight about {steps_text(ahead)}, then turn {side} and walk about {steps_text(across)}.",
+                    f"Go straight about {steps_text(ahead)}, then turn {side}.")
+        turn = direction.replace("slightly", "a little")
+        return (f"Turn {turn}. The {name} is about {steps_text(steps)} away on your {side}.",
+                f"Turn {turn}, about {steps_text(steps)} to go.")
 
 
 # --------------------------------------------------------------------------
@@ -242,6 +359,7 @@ class HazardRule:
     decision: str | None = None        # question asked in the decision phase
     in_path_only: bool = False         # only when |offset| < 0.5
     tap: bool = True                   # also tap the person with the right hand (False = voice only)
+    avoid: bool = False                # in the way: say how many steps away and which side to step to
 
 
 HAZARD_RULES: list[HazardRule] = [
@@ -258,12 +376,17 @@ HAZARD_RULES: list[HazardRule] = [
                decision="There are stairs ahead. Do you want to use the stairs, or find another way?"),
     HazardRule(("curb",), 0.05, 0.2, "Curb ahead. Step carefully.", in_path_only=True),
     HazardRule(("construction cone", "wet floor sign", "pole", "street light", "parking meter",
-                "fire hydrant", "trash can"), 0.06, 0.25,
-               "Obstacle ahead: {label}. Step around it.", in_path_only=True),
+                "fire hydrant", "trash can", "suitcase"), 0.04, 0.25,
+               "There is a {label} in front of you", in_path_only=True, avoid=True),
+    HazardRule(("chair", "bench", "couch", "dining table", "potted plant"), 0.06, 0.30,
+               "There is a {label} in front of you", in_path_only=True, avoid=True, tap=False),
     HazardRule(("dog",), 0.04, None, "There is a dog {side}."),
     # Voice only: someone standing close to the camera must not run a motor.
-    HazardRule(("person",), 0.22, None, "Someone is right in front of you.", in_path_only=True, tap=False),
+    HazardRule(("person",), 0.05, 0.20, "There is a person in front of you", in_path_only=True,
+               tap=False, avoid=True),
 ]
+
+_THEM = {"person": "them"}
 
 
 @dataclass
@@ -276,20 +399,25 @@ class HazardEvent:
     area: float = 0.0
     tap: bool = True
     timestamp: float = field(default_factory=time.time)
+    steps: int | None = None           # estimated steps to the hazard
+    move: str = ""                     # "left" | "right": side to step to (avoidance)
 
     def to_dict(self) -> dict[str, Any]:
         return {"label": self.label, "severity": self.severity, "message": self.message,
-                "decision": self.decision, "side": self.side, "area": round(self.area, 4)}
+                "decision": self.decision, "side": self.side, "area": round(self.area, 4),
+                "steps": self.steps, "move": self.move}
 
 
 class HazardAssessor:
     """Rate detections against :data:`HAZARD_RULES` with per-label cooldown."""
 
     def __init__(self, cooldown: float = 6.0, rules: Sequence[HazardRule] = HAZARD_RULES,
-                 mirror: bool = False) -> None:
+                 mirror: bool = False, hfov_deg: float = 66.0, step_length: float = 0.7) -> None:
         self.cooldown = cooldown
         self.rules = list(rules)
         self.mirror = mirror
+        self.hfov_deg = hfov_deg
+        self.step_length = step_length
         self._last: dict[str, tuple[float, str]] = {}
 
     def _side(self, offset: float) -> str:
@@ -301,7 +429,23 @@ class HazardAssessor:
             return "on your right"
         return "ahead"
 
-    def rate(self, det: Detection, ignore_labels: Iterable[str] = ()) -> HazardEvent | None:
+    def avoid_side(self, det: Detection, prefer: str = "") -> str:
+        """Side the person should step to so they pass ``det``."""
+        offset = -det.center_offset if self.mirror else det.center_offset
+        if offset > 0.12:
+            return "left"           # it is on the right: pass on the left
+        if offset < -0.12:
+            return "right"
+        x, _, w, _ = det.box
+        fw = max(1, det.frame_size[0])
+        left_space, right_space = x / fw, (fw - x - w) / fw
+        if self.mirror:
+            left_space, right_space = right_space, left_space
+        if prefer in ("left", "right") and min(left_space, right_space) > 0.15:
+            return prefer           # both sides free: go the way the destination is
+        return "left" if left_space > right_space else "right"
+
+    def rate(self, det: Detection, ignore_labels: Iterable[str] = (), prefer_side: str = "") -> HazardEvent | None:
         if det.label in set(ignore_labels):
             return None
         for rule in self.rules:
@@ -317,9 +461,22 @@ class HazardAssessor:
                 severity = "emergency"
             side = self._side(det.center_offset)
             msg = rule.message.format(side=side, label=det.label)
+            metres = estimate_distance_m(det, self.hfov_deg)
+            steps = to_steps(metres, self.step_length) if metres is not None else None
+            move = ""
+            if rule.avoid:
+                move = self.avoid_side(det, prefer_side)
+                it = _THEM.get(det.label, "it")
+                if severity == "emergency":
+                    msg = f"{msg}, very close. Step to your {move} to avoid {it}."
+                elif steps is not None:
+                    msg = f"{msg}, about {steps_text(steps)} away. Move a little to your {move} to avoid {it}."
+                else:
+                    msg = f"{msg}. Move a little to your {move} to avoid {it}."
             if severity == "emergency":
                 msg = f"{STOP_WARNING} {msg}"
-            return HazardEvent(det.label, severity, msg, rule.decision, side, det.area_ratio, tap=rule.tap)
+            return HazardEvent(det.label, severity, msg, rule.decision, side, det.area_ratio, tap=rule.tap,
+                               steps=steps, move=move)
         return None
 
     def snooze(self, label: str, seconds: float, now: float | None = None) -> None:
@@ -329,14 +486,14 @@ class HazardAssessor:
         self._last[label] = (now + max(0.0, seconds - self.cooldown), prev)
 
     def assess(self, detections: Sequence[Detection], now: float | None = None,
-               ignore_labels: Iterable[str] = ()) -> HazardEvent | None:
+               ignore_labels: Iterable[str] = (), prefer_side: str = "") -> HazardEvent | None:
         """Return the most severe *new* hazard in this frame (or ``None``).
 
         A hazard already reported for the same label is suppressed for
         ``cooldown`` seconds unless its severity escalated.
         """
         now = time.time() if now is None else now
-        events = [ev for ev in (self.rate(d, ignore_labels) for d in detections) if ev is not None]
+        events = [ev for ev in (self.rate(d, ignore_labels, prefer_side) for d in detections) if ev is not None]
         # Most severe / closest first; a hazard still in its cooldown must not
         # hide a different, new one in the same frame.
         events.sort(key=lambda ev: (SEVERITY_RANK[ev.severity], ev.area), reverse=True)
