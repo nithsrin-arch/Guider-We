@@ -637,6 +637,70 @@ def test_sound() -> dict[str, Any]:
                                     f"again, then test. ({detail})"}
 
 
+def wav_level(path: str) -> tuple[float, float]:
+    """(rms, peak) of a 16-bit WAV as fractions of full scale."""
+    import wave
+
+    import numpy as np
+
+    with wave.open(path, "rb") as w:
+        data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32)
+    if data.size == 0:
+        return 0.0, 0.0
+    return float(np.sqrt(np.mean(data ** 2)) / 32768.0), float(np.max(np.abs(data)) / 32768.0)
+
+
+def mic_test(seconds: float = 4.0, path: str = "/tmp/guider_headset_mic.wav") -> dict[str, Any]:
+    """Record a few seconds from the AirPods microphone and play it back on the AirPods."""
+    st = load_state()
+    if not valid_mac(str(st.get("mac", ""))):
+        return {"ok": False, "message": "Connect your AirPods first (Scan → Connect)."}
+    if st.get("mode", "talk") != "talk":
+        return {"ok": False, "message": "The AirPods microphone only works in 🎙️ Talk & hear mode. "
+                                        "Choose it, press 💾 Apply mode, then test the microphone again."}
+    if shutil.which("arecord") is None:
+        return {"ok": False, "message": "arecord is missing on the robot (package alsa-utils)."}
+    if not bluealsa_running():
+        started = ensure_service()
+        if not started["ok"]:
+            return {"ok": False, "message": started["message"]}
+    profile, note = resolve_profile(st, allow_reconnect=True)
+    if profile != "sco":
+        if profile is not None:
+            st["active_profile"] = profile
+            save_state(st)
+        return {"ok": False, "message": note or "The AirPods' call audio (microphone) is not available on this robot."}
+    if st.get("active_profile") != "sco":
+        st["active_profile"] = "sco"
+        save_state(st)
+    cmd = ["arecord", "-q", "-D", input_device(st), "-f", "S16_LE", "-r", "16000", "-c", "1",
+           "-d", str(max(1, int(seconds))), path]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=seconds + 15)
+    except Exception as exc:
+        return {"ok": False, "message": f"Recording from the AirPods failed: {exc}"}
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode(errors="replace").strip()[-300:]
+        busy = " (Guide Mode may be using the microphone right now – stop it, then test.)" if "busy" in err.lower() else ""
+        return {"ok": False, "message": f"Could not record from the AirPods microphone: {err}{busy}"}
+    try:
+        rms, peak = wav_level(path)
+    except Exception as exc:
+        return {"ok": False, "message": f"Recorded, but could not read the sound: {exc}"}
+    try:
+        _play(st, path).communicate(timeout=seconds + 10)   # let the person hear themself
+    except Exception:
+        pass
+    level = int(round(min(1.0, peak) * 100))
+    if peak < 0.02:
+        return {"ok": False, "level": level,
+                "message": "The AirPods microphone recorded only silence. Put both AirPods in your ears, press "
+                           "Connect again, then test and speak while it records."}
+    return {"ok": True, "level": level,
+            "message": f"AirPods microphone works (loudest sound {level} %). You should have heard your "
+                       "recording played back. Start Guide Mode and it will listen through the AirPods."}
+
+
 def mirror_play(wav_path: str) -> bool:
     """Play ``wav_path`` on the headset too (non-blocking). Never raises."""
     try:
@@ -746,7 +810,15 @@ def open_input_stream(samplerate: int, callback: Any, blocksize: int = 8192,
                       probe_seconds: float = 0.6) -> HeadsetInputStream | None:
     """Start recording from the headset microphone, or return None to use the robot's mic."""
     st = mic_state()
-    if st is None or shutil.which("arecord") is None:
+    if st is None:
+        known = active()
+        if known is not None:
+            print(f"[Headset] Not using the AirPods microphone (mode={known.get('mode', 'talk')}, "
+                  f"audio={known.get('active_profile', '?')}); choose 'Talk & hear' to listen through them. "
+                  "Using the robot microphone.")
+        return None
+    if shutil.which("arecord") is None:
+        print("[Headset] arecord is missing (alsa-utils); using the robot microphone.")
         return None
     cmd = ["arecord", "-q", "-D", input_device(st), "-f", "S16_LE", "-r", str(int(samplerate)),
            "-c", "1", "-t", "raw"]

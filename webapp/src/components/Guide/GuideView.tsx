@@ -64,6 +64,7 @@ export interface GuideViewProps {
   onHeadsetDisconnect?: () => void;
   onHeadsetRefresh?: () => void;
   onHeadsetTest?: () => void;
+  onHeadsetMicTest?: () => void;
   onHeadsetRepair?: () => void;
 }
 
@@ -191,6 +192,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
   onHeadsetDisconnect,
   onHeadsetRefresh,
   onHeadsetTest,
+  onHeadsetMicTest,
   onHeadsetRepair,
 }) => {
   const [headsetMode, setHeadsetMode] = useState<'talk' | 'listen'>('talk');
@@ -676,8 +678,11 @@ export const GuideView: React.FC<GuideViewProps> = ({
               <View style={g.row}>
                 <Btn label={headsetBusy === 'test' ? 'Playing…' : '🔊 Play test sound'} color="#B04BE0"
                   onPress={onHeadsetTest} off={!!headsetBusy || !onHeadsetTest || !(headsetStatus?.mac && (headsetStatus?.connected || headsetStatus?.enabled))} flex />
+                <Btn label={headsetBusy === 'mic' ? 'Recording… speak now' : '🎤 Test microphone'} color="#1F9D6B"
+                  onPress={onHeadsetMicTest} off={!!headsetBusy || !onHeadsetMicTest || !(headsetStatus?.mac && (headsetStatus?.connected || headsetStatus?.enabled))} flex />
               </View>
               <Text style={g.small}>
+                🎤 Test microphone records 4 s from the AirPods (🎙️ Talk & hear mode) and plays it back to you.
                 Plays a short chime on the AirPods only (not the robot speaker). If you hear nothing: check the AirPods are in
                 your ears, press ↻, and if it shows “not connected” press Connect again.
               </Text>
