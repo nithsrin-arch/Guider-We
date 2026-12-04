@@ -271,14 +271,12 @@ class TestNoMicrophone(unittest.TestCase):
         saved = {k: sys.modules.get(k) for k in ("gigi.core.robot", "gigi.hardware.calibration")}
         sys.modules["gigi.core.robot"] = fake_module
         sys.modules["gigi.hardware.calibration"] = fake_calib
-        orig = (sess.microphone_available, sess.select_stt, sess.apply_stt)
+        orig = sess.microphone_available
         sess.microphone_available = lambda: True  # mic "listed" but opening it fails
-        sess.select_stt = lambda pref="auto": "npu"
-        sess.apply_stt = lambda choice: None
         try:
             io_ = sess.GigiRobotIO()
         finally:
-            sess.microphone_available, sess.select_stt, sess.apply_stt = orig
+            sess.microphone_available = orig
             for k, v in saved.items():
                 if v is None:
                     sys.modules.pop(k, None)
@@ -385,36 +383,24 @@ class TestOriginalModelsAndLowPower(unittest.TestCase):
         self.assertTrue(any("place marker" in s for s in sio.spoken))
         session.shutdown()
 
-    def test_select_stt_prefers_npu_then_vosk_never_whisper(self):
-        import importlib.util
-        import gigi.core.config as core_cfg
+    def test_speech_recognition_is_the_main_repos(self):
+        import types
         import gigi.guide.session as sess
 
-        tmp = Path(tempfile.mkdtemp())
-        saved = (core_cfg.RESOURCES_DIR, core_cfg.USE_NPU_TRANSCRIPTION, importlib.util.find_spec)
-        have = set()
-        importlib.util.find_spec = lambda name, *a: object() if name in have else None
-        core_cfg.RESOURCES_DIR = tmp
-        try:
-            core_cfg.USE_NPU_TRANSCRIPTION = True
-            self.assertEqual(sess.select_stt(), "off")
-            have.add("vosk")
-            (tmp / "vosk-model-small-en-us-0.15" / "am").mkdir(parents=True)
-            self.assertEqual(sess.select_stt(), "vosk")
-            have.add("rknnlite")
-            (tmp / "sense-voice-encoder.rknn").write_bytes(b"x")
-            self.assertEqual(sess.select_stt(), "npu")
-            self.assertEqual(sess.select_stt("vosk"), "vosk")
-            self.assertEqual(sess.select_stt("whisper"), "whisper")
-        finally:
-            core_cfg.RESOURCES_DIR, core_cfg.USE_NPU_TRANSCRIPTION, importlib.util.find_spec = saved
+        # Guide mode no longer replaces the original backend.
+        for name in ("select_stt", "apply_stt"):
+            self.assertFalse(hasattr(sess, name), name)
+        self.assertFalse(hasattr(GuideConfig(), "stt"))
+        src = (PROJECT_ROOT / "src/gigi/guide/session.py").read_text()
+        self.assertIsNone(__import__("re").search(r"\.HEARING_OPTION\s*=", src))   # never reassigned
+        self.assertNotIn("hearing.words", src)
+        # Reporting which original recogniser runs.
+        self.assertEqual(sess.describe_stt(types.SimpleNamespace(hearing=None)), "off")
+        self.assertEqual(sess.describe_stt(types.SimpleNamespace(hearing=types.SimpleNamespace(use_rknn=True))),
+                         "SenseVoice (NPU)")
 
-    def test_guide_vocabulary_covers_commands(self):
-        from gigi.guide.dialogue import guide_vocabulary
-
-        vocab = set(guide_vocabulary())
-        for w in ("take", "me", "to", "door", "stairs", "stop", "help", "yes", "no", "what", "see", "[unk]"):
-            self.assertIn(w, vocab)
+    def test_spanish_model_removed(self):
+        self.assertFalse((PROJECT_ROOT / "Resources/vosk-model-small-es-0.42").exists())
 
     def test_low_power_defaults_and_idle_rate(self):
         cfg = GuideConfig()

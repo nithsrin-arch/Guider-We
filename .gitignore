@@ -249,3 +249,6 @@ temp/
 backups/
 
 
+
+# Per-robot runtime state (e.g. bt_first_connection_done.json), written by the daemon
+Resources/config/

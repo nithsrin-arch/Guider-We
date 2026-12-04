@@ -12,7 +12,7 @@ robot and the person. **No extra motors** are used.
 | **Emergencies** | Vehicle or stairs right in the path, or the person says *"help"* → right-hand taps (start immediately, even while talking) + **"Stop! Stop! Stop!"** through the speaker. |
 | **Decision phase** | At a stop sign, traffic light or stairs the robot asks *"Do you want to wait here, or continue carefully?"*. The person answers by voice (or the operator taps YES/NO in the app). |
 | **Vision** | The **original gigi model** first (`yolo11n.onnx`, COCO: stop sign, traffic light, vehicles, people, chairs …). The new indoor + outdoor model (`guide_vision.onnx`: door, stairs, street light …) is loaded **only** when the original is missing or cannot see the requested destination. One model at a time. |
-| **Speech-to-text** | The **original gigi models**: SenseVoice on the NPU if `sense-voice-encoder.rknn` is on the robot, otherwise the Vosk small English model from the repo, limited to a guide-mode vocabulary. Never the heavy CPU Whisper. |
+| **Speech-to-text** | The **main gigi repo's recogniser, unchanged**: SenseVoice on the NPU if `sense-voice-encoder.rknn` is on the robot, otherwise faster-whisper on the CPU. |
 | **Low power** | Detection 3×/s while guiding, 1×/s otherwise, on 2 CPU threads, skipped when the camera view has not changed. |
 | **Exact locations** | Printable ArUco markers mapped to place names (`kitchen` = marker 1, `classroom` = marker 2). |
 | **Conversation** | *"take me to the door"*, *"door"*, *"where is the exit"*, *"what do you see"*, *"stop"*, *"continue"*, *"help"*, *"goodbye"*. Optional LLM small talk. |
@@ -101,17 +101,19 @@ If the robot has internet once, fetch the original model with:
 cd ~/Code/gigi && PYTHONPATH=src python3 -c "from gigi.activities.story_game.story_game import download_model_if_needed as d; print(d())"
 ```
 
-**Speech-to-text** (original models, lowest power first):
+**Speech-to-text** is the main gigi repo's recogniser, unchanged
+(`src/gigi/perception/hearing.py`, `HEARING_OPTION = "whisper"`):
 
-| Choice | Model | When |
-|---|---|---|
-| `npu` | SenseVoice encoder on the NPU (`Resources/sense-voice-encoder.rknn`) | the file and `rknnlite` are on the robot |
-| `vosk` | Vosk small English (`Resources/vosk-model-small-en-us-0.15`, in the repo) | otherwise (needs `pip install vosk`) |
-| `off` | – (type in the app) | neither is available, or no microphone |
+* **SenseVoice on the NPU** when `Resources/sense-voice-encoder.rknn` and
+  `rknnlite` are on the robot (lowest CPU/power), otherwise
+* **faster-whisper "base" on the CPU** (it downloads its model the first time,
+  so the robot needs internet once for this).
 
-The CPU faster-whisper fallback of the original code is not used in guide
-mode (heavy, and it downloads its model). Set `"stt": "whisper"` in the guide
-config only if you really want it. `hearing.py` itself is unchanged.
+Guide mode only chooses the microphone (a connected AirPods "Talk & hear"
+microphone first). If no microphone works or the recogniser cannot start, guide
+mode runs without hearing and the person's words can be typed in the app. The
+Guide tab shows which recogniser is active (🎤 badge). The Spanish Vosk model
+has been removed from the repo.
 
 **The new model.** `Resources/guide_vision.onnx` + `guide_vision.labels.json` are in this repo.
 Install them on the robot with **🧭 Guide Mode → 🧠 INSTALL VISION MODEL** in
@@ -393,7 +395,7 @@ most likely cause of sudden power-offs.
 (bigger = must get closer before the pat), `center_tolerance`,
 `speak_interval`, `hazard_cooldown`, `camera_facing`, `pat_motor`
 (right-arm joint), `places`, `use_llm`, `fps`, `idle_fps`, `model_threads`,
-`skip_static_frames`, `stt`.
+`skip_static_frames`.
 
 > ⚠️ Guide mode is an assistive **prototype**. Always test with a sighted
 > helper nearby; it does not replace a cane, a guide dog or traffic judgement.

@@ -310,6 +310,13 @@ export const GuideView: React.FC<GuideViewProps> = ({
           <View style={[g.pill, { borderColor: '#A3A0BA' }]}>
             <Text style={[g.pillText, { color: '#48446B' }]}>✋ right hand{feedback.hand_available === false ? ' (sim)' : ''}</Text>
           </View>
+          {!!guideStatus?.stt && (
+            <View style={[g.pill, { borderColor: guideStatus.stt === 'off' ? '#F08C00' : '#A3A0BA' }]}>
+              <Text style={[g.pillText, { color: guideStatus.stt === 'off' ? '#B25E00' : '#48446B' }]}>
+                🎤 {guideStatus.stt === 'off' ? 'not listening (type below)' : guideStatus.stt}
+              </Text>
+            </View>
+          )}
         </View>
 
         {!connected && (

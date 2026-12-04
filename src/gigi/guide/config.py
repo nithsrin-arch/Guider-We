@@ -91,7 +91,6 @@ class GuideConfig:
     skip_static_frames: bool = True      # no inference when the camera view has not changed
     static_threshold: float = 4.0        # mean pixel change (0-255) below which a frame is "unchanged"
     static_max_age: float = 3.0          # still re-check at least this often (seconds)
-    stt: str = "auto"                    # "auto" (NPU SenseVoice, else Vosk) | "npu" | "vosk" | "whisper"
 
     # --- Guidance / arrival ----------------------------------------------
     camera_facing: str = "forward"       # "forward" (camera looks where the person walks) or "user" (mirrored)

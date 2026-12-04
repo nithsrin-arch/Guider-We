@@ -112,73 +112,6 @@ def microphone_available() -> bool:
         return False
 
 
-def select_stt(preference: str = "auto") -> str:
-    """Pick speech-to-text from the ORIGINAL gigi models, lowest power first.
-
-    * ``npu``   - original SenseVoice encoder on the RK3588 NPU
-      (``Resources/sense-voice-encoder.rknn``): almost no CPU.
-    * ``vosk``  - original Vosk small English model shipped in the repo
-      (``Resources/vosk-model-small-en-us-0.15``): light, offline.
-    * ``whisper`` - original faster-whisper "base" on the CPU: heavy, and it
-      downloads its model on first use. Only used when asked for explicitly.
-    * ``off``   - no usable model: guide mode takes words from the app.
-    """
-    import importlib.util
-    import os
-
-    from gigi.core.config import RESOURCES_DIR
-
-    pref = (preference or "auto").lower()
-    if pref in ("whisper", "off"):
-        return pref
-    npu_ok = False
-    try:
-        from gigi.core.config import USE_NPU_TRANSCRIPTION
-
-        npu_ok = (bool(USE_NPU_TRANSCRIPTION)
-                  and importlib.util.find_spec("rknnlite") is not None
-                  and os.path.exists(RESOURCES_DIR / "sense-voice-encoder.rknn"))
-    except Exception:
-        npu_ok = False
-    vosk_ok = (importlib.util.find_spec("vosk") is not None
-               and (RESOURCES_DIR / "vosk-model-small-en-us-0.15" / "am").is_dir())
-    if pref == "npu":
-        return "npu" if npu_ok else ("vosk" if vosk_ok else "off")
-    if pref == "vosk":
-        return "vosk" if vosk_ok else ("npu" if npu_ok else "off")
-    if npu_ok:
-        return "npu"
-    if vosk_ok:
-        return "vosk"
-    return "off"
-
-
-def apply_stt(choice: str) -> None:
-    """Point the original ``gigi.perception.hearing`` module at ``choice``.
-
-    hearing.py itself is not modified: its backend is a module-level setting,
-    so guide mode sets it (and the names that backend needs) before the robot
-    creates its ``Hearing`` object.
-    """
-    import gigi.perception.hearing as hearing
-    from gigi.core.config import RESOURCES_DIR
-
-    if choice == "vosk":
-        import pyaudio  # type: ignore
-        from vosk import KaldiRecognizer, Model  # type: ignore
-
-        hearing.Model = Model
-        hearing.KaldiRecognizer = KaldiRecognizer
-        hearing.pyaudio = pyaudio
-        hearing.language_models = {
-            "en": str(RESOURCES_DIR / "vosk-model-small-en-us-0.15"),
-            "es": str(RESOURCES_DIR / "vosk-model-small-es-0.42"),
-        }
-        hearing.HEARING_OPTION = "vosk"
-    elif choice in ("npu", "whisper"):
-        hearing.HEARING_OPTION = "whisper"   # its NPU/CPU switch is inside Hearing()
-
-
 def use_headset_mic(robot_module: Any) -> bool:
     """Prefer a connected Bluetooth headset's microphone (AirPods "talk" mode).
 
@@ -235,12 +168,36 @@ def quiet_motors(robot: Any) -> None:
             logger.warning("Could not release the servos: %s", exc)
 
 
-def build_robot(stt: str = "auto") -> Any:
-    """Create the GigiRobot, without hearing if no microphone works.
+def describe_stt(robot: Any) -> str:
+    """Which of the ORIGINAL gigi speech recognisers is listening.
 
-    Opening a missing microphone raises inside ``Hearing()`` and would abort
-    the whole robot (and guide mode). Guide mode keeps working without it:
-    the person's words can be typed in the app instead.
+    Guide mode uses ``gigi.perception.hearing`` exactly as in the main gigi
+    repo (``HEARING_OPTION = "whisper"``): SenseVoice on the RK3588 NPU when
+    ``Resources/sense-voice-encoder.rknn`` and ``rknnlite`` are present,
+    otherwise faster-whisper ("base") on the CPU.
+    """
+    hearing = getattr(robot, "hearing", None)
+    if hearing is None:
+        return "off"
+    if getattr(hearing, "use_rknn", False):
+        return "SenseVoice (NPU)"
+    try:
+        import gigi.perception.hearing as hearing_module
+
+        option = getattr(hearing_module, "HEARING_OPTION", "")
+    except Exception:
+        option = ""
+    return {"whisper": "faster-whisper (CPU)", "vosk": "Vosk", "sr": "SpeechRecognition"}.get(option, option or "on")
+
+
+def build_robot() -> Any:
+    """Create the GigiRobot with the main repo's speech recognition.
+
+    Only the microphone choice is adjusted: a connected Bluetooth headset's
+    microphone is preferred, and if no microphone works (or the original
+    recogniser cannot start, e.g. faster-whisper cannot download its model
+    offline) the robot starts without hearing instead of crashing - the
+    person's words can then be typed in the app.
     """
     import gigi.core.robot as robot_module
 
@@ -248,19 +205,6 @@ def build_robot(stt: str = "auto") -> Any:
     if getattr(robot_module, "HAS_HEARING", False) and not headset_mic and not microphone_available():
         logger.warning("No microphone found - starting guide mode without hearing.")
         robot_module.HAS_HEARING = False
-    choice = "off"
-    if getattr(robot_module, "HAS_HEARING", False):
-        choice = select_stt(stt)
-        logger.info("Speech-to-text for guide mode: %s", choice)
-        if choice == "off":
-            robot_module.HAS_HEARING = False
-        else:
-            try:
-                apply_stt(choice)
-            except Exception as exc:
-                logger.warning("Could not set up %s speech-to-text (%s); no hearing.", choice, exc)
-                robot_module.HAS_HEARING = False
-                choice = "off"
     # wakeup=False: Movement() already homes the servos once; a second
     # "wakeup" homing is not needed (and costs battery).
     try:
@@ -268,22 +212,13 @@ def build_robot(stt: str = "auto") -> Any:
     except Exception as exc:
         if not getattr(robot_module, "HAS_HEARING", False):
             raise
-        logger.warning("Robot start failed (%s) - retrying without the microphone.", exc)
+        logger.warning("Robot start failed (%s) - retrying without speech recognition.", exc)
         robot_module.HAS_HEARING = False
-        choice = "off"
         robot = robot_module.GigiRobot(wakeup=False, activity="Guide Mode")
     quiet_motors(robot)
-    hearing = getattr(robot, "hearing", None)
-    if hearing is not None and choice == "vosk":
-        # The original Vosk setup only listens for "yes"/"no"; give it the
-        # guide-mode vocabulary instead.
-        import json
-
-        from gigi.guide.dialogue import guide_vocabulary
-
-        hearing.words = json.dumps(guide_vocabulary())
     try:
-        robot.guide_stt = choice
+        robot.guide_stt = describe_stt(robot)
+        logger.info("Speech recognition (main gigi repo): %s", robot.guide_stt)
     except Exception:
         pass
     return robot
@@ -292,9 +227,9 @@ def build_robot(stt: str = "auto") -> Any:
 class GigiRobotIO(GuideIO):
     """Real robot: GigiRobot face + speech + hearing + vision + movement."""
 
-    def __init__(self, robot: Any = None, stt: str = "auto", eyes: bool = True) -> None:
+    def __init__(self, robot: Any = None, eyes: bool = True) -> None:
         if robot is None:
-            robot = build_robot(stt)
+            robot = build_robot()
         else:
             quiet_motors(robot)
         self.robot = robot
@@ -1002,7 +937,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.sim:
         io: GuideIO = SimIO(camera=args.camera, video=args.video, text_input=args.text, script=args.say)
     else:
-        io = GigiRobotIO(stt=cfg.stt, eyes=cfg.eyes_enabled)
+        io = GigiRobotIO(eyes=cfg.eyes_enabled)
     session = GuideSession(io, cfg, control=ControlQueue())
     try:
         session.run(target=args.target, max_seconds=args.seconds)
