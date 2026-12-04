@@ -24,10 +24,33 @@ import f16 from '../../../src/gigi/hardware/headset.py?raw';
 import f17 from '../../../src/gigi/expression/speech.py?raw';
 import f18 from '../../../src/gigi/expression/binocular_eyes.py?raw';
 import f19 from '../../../src/gigi/expression/face_display.py?raw';
+import f20 from '../../../src/gigi/expression/face_definitions.py?raw';
+import f21 from '../../../tools/make_binocular_face.py?raw';
+
+// Eyes-only "guider" face frames (binary PNGs: sent as bytes, never as text).
+import g1 from '../../../Assets/face/guider face.001.png?url';
+import g2 from '../../../Assets/face/guider face.002.png?url';
+import g3 from '../../../Assets/face/guider face.003.png?url';
+import g4 from '../../../Assets/face/guider face.004.png?url';
+import g5 from '../../../Assets/face/guider face.005.png?url';
+import g6 from '../../../Assets/face/guider face.006.png?url';
+import g7 from '../../../Assets/face/guider face.007.png?url';
+import g8 from '../../../Assets/face/guider face.008.png?url';
+import g9 from '../../../Assets/face/guider face.009.png?url';
+import g10 from '../../../Assets/face/guider face.010.png?url';
+import g11 from '../../../Assets/face/guider face.011.png?url';
+import g12 from '../../../Assets/face/guider face.012.png?url';
+import g13 from '../../../Assets/face/guider face.013.png?url';
+import g14 from '../../../Assets/face/guider face.014.png?url';
+import g15 from '../../../Assets/face/guider face.015.png?url';
+const FACE_FRAMES = [g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13, g14, g15];
 
 export interface RobotFile {
   path: string;
-  content: string;
+  /** Text file contents (bundled with ?raw). */
+  content?: string;
+  /** Binary file served by the website (bundled with ?url); fetched as bytes. */
+  url?: string;
 }
 
 export const ROBOT_UPDATE_FILES: RobotFile[] = [
@@ -51,4 +74,7 @@ export const ROBOT_UPDATE_FILES: RobotFile[] = [
   { path: 'src/gigi/expression/speech.py', content: f17 },
   { path: 'src/gigi/expression/binocular_eyes.py', content: f18 },
   { path: 'src/gigi/expression/face_display.py', content: f19 },
+  { path: 'src/gigi/expression/face_definitions.py', content: f20 },
+  { path: 'tools/make_binocular_face.py', content: f21 },
+  ...FACE_FRAMES.map((url, i) => ({ path: `Assets/face/guider face.${String(i + 1).padStart(3, '0')}.png`, url })),
 ];

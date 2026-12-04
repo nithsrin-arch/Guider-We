@@ -32,8 +32,10 @@ EYE_BAND = 0.41
 
 
 class BinocularEyes:
-    def __init__(self, enabled: bool = True, smoothing: float = 0.35, fps: float = 20.0) -> None:
+    def __init__(self, enabled: bool = True, smoothing: float = 0.35, fps: float = 20.0,
+                 band: float = EYE_BAND) -> None:
         self.enabled = enabled
+        self.band = band              # fraction of the screen height used by the eyes
         self.smoothing = smoothing
         self.fps = fps
         self.target = (0.0, 0.0)
@@ -103,7 +105,7 @@ class BinocularEyes:
 
     # -- geometry ------------------------------------------------------------------
     def geometry(self, w: int, h: int) -> dict[str, Any]:
-        band = h * EYE_BAND
+        band = h * self.band
         r = int(max(6, min(w * 0.16, band * 0.40)))
         cy = int(band * 0.52)
         centers = [(int(w * 0.30), cy), (int(w * 0.70), cy)]
@@ -132,16 +134,32 @@ class BinocularEyes:
         cv2.rectangle(img, (0, 0), (w, g["band"]), panel, thickness=-1)   # hide the sprite's own eyes
         r, ir, pr = g["r"], g["iris_r"], g["pupil_r"]
         ox, oy = g["pupil_offset"]
-        lid = int(2 * r * (1.0 - g["openness"]))
+        openness = float(g["openness"])
+        ring = max(3, r // 14)
+        ink = (40, 40, 40)
+        lid_color = tuple(int(c * 0.82) for c in panel)          # skin-tone lid, a little darker than the face
         for (cx, cy) in g["centers"]:
-            cv2.circle(img, (cx, cy), r + max(2, r // 14), (40, 40, 40), -1, cv2.LINE_AA)   # outline
             cv2.circle(img, (cx, cy), r, (250, 250, 250), -1, cv2.LINE_AA)                  # eyeball
             ix, iy = int(cx + ox), int(cy + oy)
             cv2.circle(img, (ix, iy), ir, (150, 95, 40), -1, cv2.LINE_AA)                   # iris (BGR)
             cv2.circle(img, (ix, iy), pr, (15, 15, 15), -1, cv2.LINE_AA)                    # pupil
             cv2.circle(img, (ix - pr // 2, iy - pr // 2), max(2, pr // 3), (255, 255, 255), -1, cv2.LINE_AA)
-            if lid > 0:                                                                     # eyelid
-                cv2.rectangle(img, (cx - r - 4, cy - r - 4), (cx + r + 4, cy - r - 4 + lid), panel, -1)
+            if openness < 0.99:
+                # Upper eyelid: fills the eye from the top down to y_lid, only inside the eye.
+                y_lid = int(cy - r + 2 * r * (1.0 - openness))
+                y0, y1 = max(0, cy - r), min(h, cy + r + 1)
+                x0, x1 = max(0, cx - r), min(w, cx + r + 1)
+                yy, xx = np.ogrid[y0:y1, x0:x1]
+                inside = (xx - cx) ** 2 + (yy - cy) ** 2 <= r * r
+                img[y0:y1, x0:x1][inside & (yy <= y_lid)] = lid_color
+                if openness <= 0.02:
+                    # Closed: a soft downward-curved lash line across the middle.
+                    cv2.ellipse(img, (cx, cy), (int(r * 0.78), int(r * 0.30)), 0, 15, 165, ink, ring, cv2.LINE_AA)
+                else:
+                    half = int(max(0.0, r * r - (y_lid - cy) ** 2) ** 0.5)
+                    if half > 2:                                                            # lid edge (lashes)
+                        cv2.ellipse(img, (cx, y_lid), (half, max(2, int(r * 0.10))), 0, 0, 180, ink, ring, cv2.LINE_AA)
+            cv2.circle(img, (cx, cy), r + ring // 2, ink, ring, cv2.LINE_AA)                  # outline on top
 
     # -- drawing: pygame surface -------------------------------------------------------
     def draw_pygame(self, surface: Any) -> None:
@@ -175,6 +193,11 @@ class BinocularEyes:
     def attach(self, face: Any) -> "BinocularEyes":
         """Draw on ``face`` from now on and keep the eyes animated."""
         self._face = face
+        try:
+            # Use the face's own eye area (taller on the eyes-only "guider" face).
+            self.band = float(face.character["part_slices"]["Eyes"][1])
+        except Exception:
+            pass
         try:
             face.binocular_eyes = self
         except Exception:

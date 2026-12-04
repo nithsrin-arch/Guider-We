@@ -700,6 +700,57 @@ class TestBinocularEyes(unittest.TestCase):
         session.shutdown()
 
 
+class TestGuiderFace(unittest.TestCase):
+    """Eyes-only face: no nose, no lips."""
+
+    def setUp(self):
+        import runpy
+        self.chars = runpy.run_path(str(PROJECT_ROOT / "src/gigi/expression/face_definitions.py"))["CHARACTERS"]
+
+    def test_character_and_frames(self):
+        c = self.chars["guider"]
+        self.assertEqual(c["base_image_name"], "guider face.")
+        self.assertEqual(c["part_slices"]["Eyes"], [0, 0.85])
+        frames = set()
+        for seqs in c["part_sequence"].values():
+            for _, idx in seqs:
+                frames.update(idx)
+        for i in frames:
+            self.assertTrue((PROJECT_ROOT / f"Assets/face/guider face.{i:03}.png").exists(), i)
+
+    def test_frames_have_no_nose_or_mouth(self):
+        import cv2
+        img = cv2.imread(str(PROJECT_ROOT / "Assets/face/guider face.001.png"))
+        self.assertEqual(img.shape[:2], (720, 1280))
+        below = img[int(720 * 0.85):]
+        self.assertTrue((below == below[0, 0]).all())       # plain background under the eyes
+        closed = cv2.imread(str(PROJECT_ROOT / "Assets/face/guider face.004.png"))
+        self.assertFalse((closed == img).all())             # blink frame differs
+
+    def test_guider_is_the_default_face(self):
+        src = (PROJECT_ROOT / "src/gigi/expression/face_display.py").read_text()
+        self.assertIn('os.environ.get("GIGI_FACE", "guider")', src)
+
+    def test_eyes_use_the_characters_eye_band(self):
+        import runpy
+        mod = runpy.run_path(str(PROJECT_ROOT / "src/gigi/expression/binocular_eyes.py"))
+
+        class Face:
+            IMAGE_OPTION = "cv"
+            face_update_counter = 0
+            character = self.chars["guider"]
+
+        eyes = mod["BinocularEyes"](fps=50).attach(Face())
+        self.assertAlmostEqual(eyes.band, 0.85)
+        eyes.detach()
+
+    def test_installer_ships_the_face(self):
+        ts = (PROJECT_ROOT / "webapp/src/update/robotFiles.ts").read_text()
+        self.assertIn("face_definitions.py?raw", ts)
+        for i in range(1, 16):
+            self.assertIn(f"guider face.{i:03}.png?url", ts)
+
+
 class TestMotorsHeadsetEyesFixes(unittest.TestCase):
     def test_guide_mode_keeps_motors_quiet(self):
         from gigi.guide.session import quiet_motors

@@ -354,6 +354,22 @@ into `Face.display_face`), so the mouth and talking animation are unchanged.
 Settings: `eyes_enabled` (on), `eyes_flip` (swap left/right if they look the
 wrong way for how your camera is mounted).
 
+### Eyes-only face ("guider", the default)
+
+The robot's face is now **just the two eyes**: no nose, no lips, on the same
+yellow background. The face files are `Assets/face/guider face.001.png` …
+`guider face.015.png` (1280×720, same frame numbers as the old face: 1 idle,
+1-7 blink, 10-11 look right, 12-13 look left, 14 up, 15 down) and the
+`guider` entry in `src/gigi/expression/face_definitions.py`. The robot cuts
+them into `Assets/face/guider/` the first time the face starts.
+
+* Load it: **INSTALL UPDATE OVER BLUETOOTH** on the website (it sends the
+  face pictures too), then restart the robot program.
+* Old face back: `GIGI_FACE=fuzzy` (any other character name works too).
+* Change the look (colours, size): edit `binocular_eyes.py`, then run
+  `python3 tools/make_binocular_face.py` to redraw the 15 frames and
+  `Assets/face/guider_preview.png`.
+
 ## Motors in Guide Mode
 
 Only the right-hand pat/tap moves a motor. The original robot code moves the

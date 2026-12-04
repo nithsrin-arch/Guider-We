@@ -72,21 +72,31 @@ export async function runRobotUpdate(deps: RobotUpdateDeps, restartAfter = true)
     }
 
     progress(5, 'Preparing files…');
-    const prepared: { path: string; b64: string; sha: string; idx: number }[] = [];
+    const prepared: { path: string; b64: string; sha: string; idx: number; chunk: number }[] = [];
     for (let i = 0; i < ROBOT_UPDATE_FILES.length; i++) {
       const f = ROBOT_UPDATE_FILES[i];
-      prepared.push({ path: f.path, b64: toBase64(await gzip(f.content)), sha: await sha256Hex(f.content), idx: i });
+      let data: string | Uint8Array;
+      if (f.url) {
+        const resp = await fetch(f.url);
+        if (!resp.ok) throw new Error(`Could not read ${f.path} (${resp.status})`);
+        data = new Uint8Array(await resp.arrayBuffer());
+      } else {
+        data = f.content ?? '';
+      }
+      // Images go in big pieces (like the model install); code in small ones.
+      const chunk = f.url ? 60000 : CHUNK;
+      prepared.push({ path: f.path, b64: toBase64(await gzip(data)), sha: await sha256Hex(data), idx: i, chunk });
     }
-    const totalChunks = prepared.reduce((n, f) => n + Math.ceil(f.b64.length / CHUNK), 0);
+    const totalChunks = prepared.reduce((n, f) => n + Math.ceil(f.b64.length / f.chunk), 0);
 
     await must(`test -d ${ROBOT_ROOT}/src/gigi && rm -rf ${STAGE} && mkdir -p ${STAGE} && echo READY`,
       `Checking ${ROBOT_ROOT}`);
 
     let sent = 0;
     for (const f of prepared) {
-      for (let off = 0; off < f.b64.length; off += CHUNK) {
-        const part = f.b64.slice(off, off + CHUNK);
-        await must(`printf '%s' '${part}' >> ${STAGE}/${f.idx}.b64`, `Sending ${f.path}`);
+      for (let off = 0; off < f.b64.length; off += f.chunk) {
+        const part = f.b64.slice(off, off + f.chunk);
+        await must(`printf '%s' '${part}' >> ${STAGE}/${f.idx}.b64`, `Sending ${f.path}`, f.chunk > CHUNK ? 120000 : undefined);
         sent += 1;
         progress(8 + Math.round((sent / totalChunks) * 72), `Sending ${f.path} (${sent}/${totalChunks})`);
       }
