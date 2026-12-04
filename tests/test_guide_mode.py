@@ -1074,6 +1074,35 @@ class TestHeadsetProfiles(unittest.TestCase):
             os.environ["PATH"] = old_path
             del os.environ["GIGI_HEADSET_DIR"]
 
+    def test_mic_test_records_and_reports_level(self):
+        import gigi.hardware.headset as hs
+
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        old_path = os.environ["PATH"]
+        # Fake arecord writes a WAV with a loud tone to its last argument.
+        script = ('python3 -c "import sys,wave,struct,math;w=wave.open(sys.argv[-1],\'wb\');w.setnchannels(1);'
+                  'w.setsampwidth(2);w.setframerate(16000);'
+                  'w.writeframes(b\'\'.join(struct.pack(\'<h\',int(12000*math.sin(i/5))) for i in range(16000)))" "$@"')
+        os.environ["PATH"] = self._fake_arecord(script) + os.pathsep + old_path
+        saved = (hs.bluealsa_running, hs.resolve_profile, hs._play)
+        played = []
+        try:
+            hs.bluealsa_running = lambda: True
+            hs.resolve_profile = lambda st, allow_reconnect=True: ("sco", "")
+            hs._play = lambda st, path: (played.append(path), type("P", (), {"communicate": lambda self, timeout=None: (b"", b"")})())[1]
+            hs.save_state({"mac": self.MAC, "mode": "listen", "enabled": True})
+            self.assertIn("Talk & hear", hs.mic_test(seconds=1)["message"])
+            hs.save_state({"mac": self.MAC, "mode": "talk", "enabled": True})
+            out = hs.mic_test(seconds=1, path=str(Path(tempfile.mkdtemp()) / "m.wav"))
+            self.assertTrue(out["ok"], out)
+            self.assertGreater(out["level"], 30)
+            self.assertEqual(len(played), 1)                  # played back to the AirPods
+            self.assertEqual(hs.load_state()["active_profile"], "sco")
+        finally:
+            hs.bluealsa_running, hs.resolve_profile, hs._play = saved
+            os.environ["PATH"] = old_path
+            del os.environ["GIGI_HEADSET_DIR"]
+
     def test_hearing_uses_the_headset_stream_first(self):
         src = (PROJECT_ROOT / "src/gigi/perception/hearing.py").read_text()
         i = src.index("def _open_input_stream")
