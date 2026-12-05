@@ -341,7 +341,10 @@ and the robot's microphone. The robot's Bluetooth link to your computer and
 the AirPods share one radio, so audio can occasionally stutter.
 
 **AirPods microphone.** In *🎙️ Talk & hear* mode the robot listens through
-the AirPods microphone in every activity: `Hearing._open_input_stream`
+the AirPods microphone in every activity (it retries the AirPods' call channel
+on every listen and reconnects them at most every 90 s if it is missing, e.g.
+when the robot started before the AirPods; if the robot started with no
+microphone at all, hearing switches on as soon as the AirPods can listen): `Hearing._open_input_stream`
 records with `arecord -D plug:'bluealsa:DEV=<mac>,PROFILE=sco'` (the same
 device naming as playback) and feeds the original speech recogniser. If the
 call channel is not available it prints `[Headset] AirPods microphone not
@@ -417,25 +420,30 @@ most likely cause of sudden power-offs.
 ## Start-up: Guider-We, Guide Mode by default, M or F
 
 When the robot starts it goes **straight into Guide Mode** (no Gigi greeting,
-no motor wake-up – the servos stay still until a pat or tap is needed) and says:
+no motor wake-up – the servos stay still until a pat or tap is needed), as
+**Guider-We M**, and says:
 
 > "Hi, I am Guider-We, your eye. Trust me, I am there for you."
-> "Do you want Guider-We M, or Guider-We F?"
 
-Answer "M" / "Guider-We M" / "male" or "F" / "Guider-We F" / "female" (or press
-**👨 Guider-We M / 👩 Guider-We F** in the website's Guide tab, any time). The
-robot answers "Okay, I am Guider-We M." and switches:
+It does not ask M or F. To change, press **👨 Guider-We M / 👩 Guider-We F** in
+the website's Guide tab (any time, also when Guide Mode is not running), or
+say "switch to Guider-We F" / "change your voice to male". The robot answers
+"Okay, I am Guider-We F." and switches face and voice:
 
-| | Guider-We F | Guider-We M |
+| | Guider-We M (start) | Guider-We F |
 |---|---|---|
-| Face | blue eyes, lashes, thin arched brows | brown eyes, thick straight brows |
-| Voice | the robot's voice | the same voice pitched down (deeper) |
+| Face | brown eyes, thick straight brows | blue eyes, lashes, thin arched brows |
+| Voice | the robot's voice pitched down (deeper) | the robot's voice |
 
-No answer → it keeps the last choice (saved in `data/guide/persona.json`; it
-is also used by every other activity). Settings: `ask_persona` (on).
-`GUIDER_BOOT_ACTIVITY=alive` (in the robot service's environment) brings back
-the old start in Alive Mode; `GIGI_FACE=fuzzy` the old face; `GUIDER_PERSONA=m|f`
-forces one persona.
+A choice you make is saved (`data/guide/persona.json`) and used at the next
+start and by every activity. `ask_persona` (off) brings the start-up question
+back. `GUIDER_BOOT_ACTIVITY=alive` restores the old start in Alive Mode,
+`GIGI_FACE=fuzzy` the old face, `GUIDER_PERSONA=m|f` forces one persona.
+
+**Warnings** ("Stop! Stop! Stop! …", "There is a person in front of you …")
+are spoken the moment the camera sees the danger, together with the tap –
+even while the robot is listening. (Before, the tap came at once but the words
+waited for the robot to finish listening and were then dropped as too old.)
 
 ## Directions in steps and avoiding people
 

@@ -728,12 +728,42 @@ def speaker_muted() -> bool:
     return bool(st is not None and not st.get("mirror", True))
 
 
-def mic_state() -> dict[str, Any] | None:
-    """The headset whose microphone should be used now (call/"talk" mode), or None."""
+def mic_state(strict: bool = False) -> dict[str, Any] | None:
+    """The headset whose microphone should be used now ("Talk & hear" mode), or None.
+
+    ``strict`` also requires the call channel to have been seen last time;
+    normally it is (re)tried on every listen, because a connection made while
+    the AirPods were not ready leaves "stereo only" recorded and would
+    otherwise switch the microphone off for good.
+    """
     st = active()
-    if st is None or st.get("mode", "talk") != "talk" or st.get("active_profile", "sco") != "sco":
+    if st is None or st.get("mode", "talk") != "talk":
         return None   # "Hear only" (A2DP) has no microphone -> the robot's own microphone is used
+    if strict and st.get("active_profile", "sco") != "sco":
+        return None
     return st
+
+
+_last_mic_reconnect = 0.0
+MIC_RECONNECT_EVERY = 90.0
+
+
+def _maybe_reconnect_for_mic(st: dict[str, Any]) -> bool:
+    """Reconnect the AirPods (rate-limited) so BlueALSA offers the call channel again."""
+    global _last_mic_reconnect
+    now = time.time()
+    if now - _last_mic_reconnect < MIC_RECONNECT_EVERY:
+        return False
+    _last_mic_reconnect = now
+    print("[Headset] AirPods call channel (microphone) missing - reconnecting the AirPods...")
+    try:
+        if desktop_audio_conflict() == "pulseaudio":
+            free_bluetooth_from_pulseaudio()
+        reconnect(str(st["mac"]))
+        return True
+    except Exception as exc:
+        print(f"[Headset] Reconnect failed: {exc}")
+        return False
 
 
 def input_device(st: dict[str, Any]) -> str:
@@ -820,25 +850,45 @@ def open_input_stream(samplerate: int, callback: Any, blocksize: int = 8192,
     if shutil.which("arecord") is None:
         print("[Headset] arecord is missing (alsa-utils); using the robot microphone.")
         return None
+    mac = str(st.get("mac", ""))
+    try:
+        avail = available_profiles(mac)
+    except Exception:
+        avail = None
+    if avail is not None and "sco" not in avail and _maybe_reconnect_for_mic(st):
+        avail = available_profiles(mac)
+    for attempt in range(2):
+        proc = _start_arecord(st, samplerate)
+        if proc is None:
+            return None
+        time.sleep(probe_seconds)          # a missing call-audio channel fails at once
+        if proc.poll() is None:
+            if st.get("active_profile") != "sco":
+                st["active_profile"] = "sco"   # speech goes to the AirPods' call channel too
+                save_state(st)
+            print(f"[Headset] Listening through the {st.get('name') or 'headset'} microphone.")
+            return HeadsetInputStream(proc, callback, blocksize)
+        err = (proc.stderr.read() if proc.stderr else b"").decode(errors="replace").strip()
+        if attempt == 0 and _maybe_reconnect_for_mic(st):
+            continue
+        print(f"[Headset] AirPods microphone not available ({err[-200:] or 'arecord exited'}); "
+              "using the robot microphone. Check the AirPods are out of the case and connected.")
+        return None
+    return None
+
+
+def _start_arecord(st: dict[str, Any], samplerate: int) -> subprocess.Popen | None:
     cmd = ["arecord", "-q", "-D", input_device(st), "-f", "S16_LE", "-r", str(int(samplerate)),
            "-c", "1", "-t", "raw"]
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError:
         return None
-    time.sleep(probe_seconds)          # a missing call-audio channel fails at once
-    if proc.poll() is not None:
-        err = (proc.stderr.read() if proc.stderr else b"").decode(errors="replace").strip()
-        print(f"[Headset] AirPods microphone not available ({err[-200:] or 'arecord exited'}); "
-              "using the robot microphone.")
-        return None
-    print(f"[Headset] Listening through the {st.get('name') or 'headset'} microphone.")
-    return HeadsetInputStream(proc, callback, blocksize)
 
 
 def headset_input_index() -> int | None:
     """sounddevice/PortAudio index of the headset microphone, if PortAudio lists it."""
-    if mic_state() is None:
+    if mic_state(strict=True) is None:
         return None
     try:
         import sounddevice as sd  # type: ignore

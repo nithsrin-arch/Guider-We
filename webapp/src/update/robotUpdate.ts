@@ -112,7 +112,9 @@ export async function runRobotUpdate(deps: RobotUpdateDeps, restartAfter = true)
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
     const existing = prepared.map((f) => sh(f.path)).join(' ');
     const install = prepared
-      .map((f) => `mkdir -p "$(dirname ${sh(f.path)})" && cp ${STAGE}/${f.idx}.out ${sh(f.path)}`)
+      // Some robot files can belong to root (made by the root service): retry those with sudo.
+      .map((f) => `{ mkdir -p "$(dirname ${sh(f.path)})" 2>/dev/null || sudo -n mkdir -p "$(dirname ${sh(f.path)})"; } && ` +
+        `{ cp ${STAGE}/${f.idx}.out ${sh(f.path)} 2>/dev/null || sudo -n cp ${STAGE}/${f.idx}.out ${sh(f.path)}; }`)
       .join(' && ');
     await must(
       `cd ${ROBOT_ROOT} && (tar czf /home/orangepi/gigi_backup_${stamp}.tgz --ignore-failed-read ${existing} 2>/dev/null || true) && ${install} && echo INSTALLED`,
@@ -133,7 +135,7 @@ export async function runRobotUpdate(deps: RobotUpdateDeps, restartAfter = true)
     if (!check.output.includes('GUIDE_LOADS_FINE')) {
       log(`Code check on robot reported: ${(check.error || check.output).slice(-600)}`, 'error');
       await runShell(
-        `cd ${ROBOT_ROOT} && tar xzf /home/orangepi/gigi_backup_${stamp}.tgz && echo ROLLED_BACK ${UPDATE_MARKER}`,
+        `cd ${ROBOT_ROOT} && { tar xzf /home/orangepi/gigi_backup_${stamp}.tgz 2>/dev/null || sudo -n tar xzf /home/orangepi/gigi_backup_${stamp}.tgz; } && echo ROLLED_BACK ${UPDATE_MARKER}`,
         60000
       ).catch(() => undefined);
       throw new Error(
@@ -217,7 +219,7 @@ export async function runModelInstall(deps: RobotUpdateDeps): Promise<boolean> {
       .map((f) => `base64 -d ${MODEL_STAGE}/${f.idx}.b64 | gunzip > ${MODEL_STAGE}/${f.idx}.out && echo "${f.sha}  ${MODEL_STAGE}/${f.idx}.out" | sha256sum -c --quiet - || { echo "BAD ${f.path}"; exit 1; }`)
       .join('; ');
     await must(`set -o pipefail; ${verify}; echo VERIFIED`, 'Verification', 120000);
-    const install = prepared.map((f) => `cp ${MODEL_STAGE}/${f.idx}.out ${ROBOT_ROOT}/${sh(f.path)}`).join(' && ');
+    const install = prepared.map((f) => `{ cp ${MODEL_STAGE}/${f.idx}.out ${ROBOT_ROOT}/${sh(f.path)} 2>/dev/null || sudo -n cp ${MODEL_STAGE}/${f.idx}.out ${ROBOT_ROOT}/${sh(f.path)}; }`).join(' && ');
     await must(`${install} && rm -rf ${MODEL_STAGE} && echo INSTALLED`, 'Install');
     progress(100, 'Vision model installed. Start Guide Mode to use it.');
     log('Guide vision model installed on the robot (Resources/guide_vision.onnx).', 'success');
