@@ -700,6 +700,9 @@ class TestBinocularEyes(unittest.TestCase):
         session.shutdown()
 
 
+HAZARD_WAIT = 0.05
+
+
 class TestStepsAndAvoidance(unittest.TestCase):
     """Directions in steps ("25 steps, go straight, then turn left") and obstacle avoidance."""
 
@@ -758,6 +761,29 @@ class TestStepsAndAvoidance(unittest.TestCase):
         self.assertTrue(hz.message.startswith("Stop! Stop! Stop!"))
         self.assertFalse(hz.tap)
 
+    def test_emergency_is_spoken_at_once_not_only_the_arm(self):
+        session, sio = make_session([[det("car", 0.5, 0.5, 0.5, 0.5)]])
+        session.start(target="door")
+        session.step_perception_once()                     # main loop not ticking (listening)
+        self.assertEqual(hand_kinds(session), ["tap"])
+        self.assertTrue(any(t.startswith("Stop! Stop! Stop!") for t in sio.spoken))
+        n = len(sio.spoken)
+        __import__("time").sleep(HAZARD_WAIT)
+        session.tick()                                      # not said twice, not dropped
+        self.assertEqual(sum(t.startswith("Stop! Stop! Stop!") for t in sio.spoken[n:]), 0)
+        session.shutdown()
+
+    def test_warn_button_speaks_while_listening(self):
+        session, sio = make_session([[]])
+        session.start()
+        append_control({"action": "warn"}, session.control.path)
+        deadline = __import__("time").time() + 2
+        while "Stop! Stop! Stop!" not in sio.spoken and __import__("time").time() < deadline:
+            __import__("time").sleep(0.05)
+        self.assertIn("Stop! Stop! Stop!", sio.spoken)
+        self.assertEqual(hand_kinds(session), ["tap"])
+        session.shutdown()
+
     def test_app_tap_runs_while_the_robot_is_listening(self):
         session, sio = make_session([[]])
         session.start()
@@ -803,16 +829,37 @@ class TestPersona(unittest.TestCase):
         self.assertIsNone(p("I don't know if I want it"))
         self.assertIsNone(p("take me to the door"))
 
-    def test_start_greets_asks_and_switches(self):
+    def test_start_greets_as_m_without_asking(self):
         from gigi.guide.persona import load_persona
-        s, sio = self.session(["Guider-We M"])
+        s, sio = self.session(["Guider-We F"])
+        s.cfg.ask_persona = GuideConfig().ask_persona          # default: do not ask
         s.start()
         self.assertEqual(sio.spoken[0], "Hi, I am Guider-We, your eye. Trust me, I am there for you.")
-        self.assertIn("Do you want Guider-We M, or Guider-We F?", sio.spoken)
-        self.assertIn("Okay, I am Guider-We M.", sio.spoken)
-        self.assertEqual(sio.personas, ["f", "m"])           # saved F first, then the choice
+        self.assertNotIn("Do you want Guider-We M, or Guider-We F?", sio.spoken)
+        self.assertEqual(sio.personas, ["m"])                 # starts as Guider-We M
         self.assertEqual(load_persona(), "m")
         self.assertFalse(any("Gigi" in t for t in sio.spoken))
+        s.shutdown()
+
+    def test_switch_by_voice_and_remembered(self):
+        from gigi.guide.persona import load_persona, persona_path
+        import json
+        persona_path().write_text(json.dumps({"persona": "f"}))  # old start-up answer: ignored
+        self.assertEqual(load_persona(), "m")
+        s, sio = self.session(["switch to Guider-We F"])
+        s.cfg.ask_persona = False
+        s.start()
+        s.tick_conversation()
+        self.assertEqual(sio.personas[-1], "f")
+        self.assertIn("Okay, I am Guider-We F.", sio.spoken)
+        self.assertEqual(load_persona(), "f")                   # chosen -> kept for next start
+        s.shutdown()
+
+    def test_optional_question_still_works(self):
+        s, sio = self.session(["Guider-We F"])
+        s.start()                                               # session() turns ask_persona on
+        self.assertIn("Do you want Guider-We M, or Guider-We F?", sio.spoken)
+        self.assertEqual(sio.personas, ["m", "f"])
         s.shutdown()
 
     def test_no_answer_keeps_the_saved_persona(self):
@@ -1131,6 +1178,7 @@ class TestHeadsetProfiles(unittest.TestCase):
 
     def test_airpods_microphone_feeds_hearing(self):
         import gigi.hardware.headset as hs
+        hs._last_mic_reconnect = __import__("time").time()       # no real reconnects in tests
 
         os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
         old_path = os.environ["PATH"]
@@ -1161,8 +1209,26 @@ class TestHeadsetProfiles(unittest.TestCase):
             os.environ["PATH"] = old_path
             del os.environ["GIGI_HEADSET_DIR"]
 
+    def test_mic_retried_after_a_stereo_only_connection(self):
+        import gigi.hardware.headset as hs
+        hs._last_mic_reconnect = __import__("time").time()
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        old_path = os.environ["PATH"]
+        os.environ["PATH"] = self._fake_arecord("exec cat /dev/zero") + os.pathsep + old_path
+        try:
+            # Connected at boot before the AirPods were ready: "a2dp" was recorded.
+            hs.save_state({"mac": self.MAC, "mode": "talk", "enabled": True, "active_profile": "a2dp"})
+            stream = hs.open_input_stream(48000, lambda *a: None, blocksize=512, probe_seconds=0.1)
+            self.assertIsNotNone(stream)
+            stream.close()
+            self.assertEqual(hs.load_state()["active_profile"], "sco")
+        finally:
+            os.environ["PATH"] = old_path
+            del os.environ["GIGI_HEADSET_DIR"]
+
     def test_airpods_microphone_falls_back_when_unavailable(self):
         import gigi.hardware.headset as hs
+        hs._last_mic_reconnect = __import__("time").time()
 
         os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
         old_path = os.environ["PATH"]

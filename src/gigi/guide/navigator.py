@@ -401,6 +401,7 @@ class HazardEvent:
     timestamp: float = field(default_factory=time.time)
     steps: int | None = None           # estimated steps to the hazard
     move: str = ""                     # "left" | "right": side to step to (avoidance)
+    spoken: bool = False               # already said by the session (urgent path)
 
     def to_dict(self) -> dict[str, Any]:
         return {"label": self.label, "severity": self.severity, "message": self.message,

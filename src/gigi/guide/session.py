@@ -52,7 +52,8 @@ from gigi.guide.detector import Detection, GuideDetector, draw_detections
 from gigi.guide.dialogue import ROBOT_NAME, GuideDialogue, Intent, describe_scene, parse_decision, parse_intent
 from gigi.guide.events import ControlQueue, EventReporter
 from gigi.guide.feedback import FeedbackController
-from gigi.guide.persona import PERSONA_QUESTION, STARTUP_GREETING, load_persona, parse_persona, persona, save_persona
+from gigi.guide.persona import (PERSONA_QUESTION, STARTUP_GREETING, load_persona, parse_persona,
+                                parse_switch_request, persona, save_persona)
 from gigi.guide.navigator import (STOP_WARNING, GuidanceUpdate, HazardAssessor, HazardEvent, Navigator,
                                   resolve_target, summarize_route)
 
@@ -270,8 +271,31 @@ class GigiRobotIO(GuideIO):
         except Exception as exc:
             logger.error("Speech failed (%s): %s", exc, text)
 
+    def _enable_headset_hearing(self) -> Any:
+        """Hearing was off at start (no microphone); turn it on once AirPods can listen."""
+        now = time.time()
+        if now - getattr(self, "_last_hearing_try", 0.0) < 20.0:
+            return None
+        self._last_hearing_try = now
+        try:
+            from gigi.hardware import headset
+
+            if headset.mic_state() is None:
+                return None
+            from gigi.perception.hearing import Hearing
+
+            hearing = Hearing()
+            hearing.face = getattr(self.robot, "face", None)
+            self.robot.hearing = hearing
+            self.hearing_available = True
+            logger.info("AirPods connected: hearing switched on.")
+            return hearing
+        except Exception as exc:
+            logger.warning("Could not switch hearing on for the AirPods: %s", exc)
+            return None
+
     def listen(self, timeout: float) -> str:
-        hearing = getattr(self.robot, "hearing", None)
+        hearing = getattr(self.robot, "hearing", None) or self._enable_headset_hearing()
         if not hearing:
             time.sleep(min(timeout, 1.0))
             return ""
@@ -452,6 +476,7 @@ class GuideSession:
         self._control_thread: threading.Thread | None = None
         self._deferred: "queue.Queue[dict[str, Any]]" = queue.Queue()
         self._control_lock = threading.Lock()
+        self._say_lock = threading.RLock()
         self.persona = "f"
         self._persona_chosen = False
 
@@ -464,10 +489,34 @@ class GuideSession:
             self.publish(force=True)
 
     def say(self, text: str) -> None:
-        self.last_said = text
-        self._last_speak = time.time()
-        self.reporter.emit("said", text=text)
-        self.io.say(text)
+        with self._say_lock:                       # one sentence at a time, from any thread
+            self.last_said = text
+            self._last_speak = time.time()
+            self.reporter.emit("said", text=text)
+            self.io.say(text)
+
+    def say_now(self, text: str, background: bool = True) -> None:
+        """Speak at once, even while the main loop is listening (warnings)."""
+        if not background:
+            self.say(text)
+            return
+        threading.Thread(target=self.say, args=(text,), name="guide-urgent-say", daemon=True).start()
+
+    def announce_hazard(self, hz: HazardEvent, background: bool = True) -> None:
+        """Tap (if the rule says so) and say the warning right away.
+
+        Warnings used to wait for the main loop, which is often busy listening;
+        after a few seconds they were dropped as stale, so only the arm moved.
+        """
+        if hz.severity not in ("alert", "emergency"):
+            return
+        if hz.decision and hz.severity != "emergency":
+            return                                # the decision phase (main loop) taps, says it and asks
+        if hz.tap:
+            self.feedback.tap()
+        if hz.severity == "emergency" or self.state in ("guiding", "conversation", "arrived"):
+            hz.spoken = True
+            self.say_now(hz.message, background)
 
     def _target_side(self) -> str:
         """Side the destination is on ("left"/"right"/""), to pass obstacles that way."""
@@ -609,8 +658,7 @@ class GuideSession:
                 ignore = self.navigator.target.labels if self.navigator else set()
                 hz = self.hazards.assess(dets, now, ignore_labels=ignore, prefer_side=self._target_side())
                 if hz is not None:
-                    if hz.severity == "emergency" and hz.tap:
-                        self.feedback.tap()  # immediate, independent of speech
+                    self.announce_hazard(hz)          # tap + "Stop! Stop! Stop! ..." at once
                     self._hazard_q.put(hz)
             self._stop.wait(max(0.0, self._period() - (time.time() - start)))
 
@@ -625,8 +673,7 @@ class GuideSession:
             ignore = self.navigator.target.labels if self.navigator else set()
             hz = self.hazards.assess(dets, ignore_labels=ignore, prefer_side=self._target_side())
             if hz is not None:
-                if hz.severity == "emergency" and hz.tap:
-                    self.feedback.tap()
+                self.announce_hazard(hz, background=False)
                 self._hazard_q.put(hz)
 
     # -- target handling ------------------------------------------------------------
@@ -738,8 +785,8 @@ class GuideSession:
         elif action == "tap":
             self.feedback.tap()
         elif action == "warn":
-            self.feedback.tap()                         # hand first, at once
-            self._deferred.put({"action": "say", "text": STOP_WARNING})
+            self.feedback.tap()                         # hand and voice at once
+            self.say_now(STOP_WARNING)
         elif action == "camera":
             self.handle_control(cmd)
         else:                                           # stop / quit / end
@@ -848,6 +895,10 @@ class GuideSession:
                 self.say(self.dialogue.ask_destination())
             return
         self._empty_listens = 0
+        switch = parse_switch_request(text)
+        if switch is not None:                    # "switch to Guider-We F"
+            self.set_persona(switch)
+            return
         self.handle_intent(parse_intent(text))
 
     def tick_paused(self) -> None:
@@ -896,14 +947,19 @@ class GuideSession:
         handled_decision = False
         while not self._hazard_q.empty():
             hz = self._hazard_q.get_nowait()
-            if time.time() - hz.timestamp > HAZARD_MAX_AGE:
-                continue  # stale: queued while Gigi was talking or listening
+            spoken = getattr(hz, "spoken", False)
+            max_age = HAZARD_MAX_AGE * (4 if hz.decision else 1)
+            if not spoken and time.time() - hz.timestamp > max_age:
+                continue  # stale: queued while the robot was talking or listening
             self.last_hazard = hz
             self.reporter.emit("hazard", **hz.to_dict())
-            if hz.severity == "alert" and hz.tap:
-                self.feedback.tap()
-            if self.state in ("guiding", "conversation", "arrived") or hz.severity == "emergency":
-                self.say(hz.message)
+            if not spoken:                        # info hazards and decision questions
+                if hz.severity == "alert" and hz.tap and not hz.decision:
+                    self.feedback.tap()
+                if self.state in ("guiding", "conversation", "arrived") or hz.severity == "emergency":
+                    if hz.decision and hz.tap:
+                        self.feedback.tap()
+                    self.say(hz.message)
             if hz.decision and self.state == "guiding" and not handled_decision:
                 self.run_decision(hz)
                 handled_decision = True

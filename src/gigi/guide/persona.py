@@ -5,9 +5,9 @@
 * **Guider-We M** - male voice (the same voice, pitched down), brown eyes
   with thick straight brows.
 
-Guide mode asks at every start which one the person wants; the last choice
-is saved in ``data/guide/persona.json`` and used by every activity (face and
-voice) until it is changed.
+The robot starts as Guider-We M. The person can switch in the app (Guide tab)
+or by saying "switch to Guider-We F"; that choice is saved in
+``data/guide/persona.json`` and used by every activity until it is changed.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ PERSONAS: dict[str, dict[str, str]] = {
     "m": {"key": "m", "name": "Guider-We M", "spoken": "Guider-We M", "gender": "male",
           "face": "guider_m", "eye_style": "male"},
 }
-DEFAULT_PERSONA = "f"
+DEFAULT_PERSONA = "m"
 
 STARTUP_GREETING = f"Hi, I am {ROBOT_NAME}, your eye. Trust me, I am there for you."
 PERSONA_QUESTION = "Do you want Guider-We M, or Guider-We F?"
@@ -47,8 +47,11 @@ def load_persona() -> str:
     if env in PERSONAS:
         return env
     try:
-        key = str(json.loads(persona_path().read_text(encoding="utf-8")).get("persona", "")).lower()
-        if key in PERSONAS:
+        data = json.loads(persona_path().read_text(encoding="utf-8"))
+        key = str(data.get("persona", "")).lower()
+        # Only a choice the person made to switch counts (older files came from
+        # the start-up question, which no longer exists): otherwise start as M.
+        if key in PERSONAS and data.get("chosen"):
             return key
     except Exception:
         pass
@@ -62,7 +65,7 @@ def save_persona(key: str) -> str:
     path = persona_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"persona": key}), encoding="utf-8")
+        path.write_text(json.dumps({"persona": key, "chosen": True}), encoding="utf-8")
     except OSError:
         pass
     return key
@@ -85,6 +88,19 @@ _F_WORDS = {"f", "ef", "eff", "female", "woman", "girl", "lady", "feminine"}
 # How speech recognition often writes a lone "M" / "F"; only trusted in short answers.
 _M_WEAK = {"em", "him", "men", "mail", "emm"}
 _F_WEAK = {"if", "of", "half", "elf"}
+
+
+_SWITCH_WORDS = ("switch", "change", "become", "be ", "use", "voice", "turn into")
+
+
+def parse_switch_request(text: str) -> str | None:
+    """'Switch to Guider-We F' / 'change your voice to male' -> "f" / "m"; else None."""
+    t = (text or "").lower()
+    if not any(w in t for w in _SWITCH_WORDS) and "guider" not in t:
+        return None
+    if "guider" not in t and not any(w in t for w in ("voice", "male", "female", "man", "woman", "girl", "boy")):
+        return None
+    return parse_persona(text)
 
 
 def parse_persona(text: str) -> str | None:

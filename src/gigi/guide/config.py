@@ -117,7 +117,7 @@ class GuideConfig:
 
     # --- Conversation -----------------------------------------------------
     listen_timeout: float = 7.0
-    ask_persona: bool = True             # ask "Guider-We M or Guider-We F?" at every start
+    ask_persona: bool = False            # ask "Guider-We M or Guider-We F?" at start (off: start as M, switch in the app)
     use_llm: bool = False                # free-form chat via the configured LLM client
     language: str = "en"
 
