@@ -1889,6 +1889,17 @@ def handle_guide_command(command: str, msg: dict[str, Any] | None) -> None:
             append_control(payload)
             send_to_active_client({"status": "guide_ack", "action": action})
             return
+        if action == "persona":
+            # Guider-We M / F chosen while guide mode is not running: remember it.
+            from gigi.guide.persona import describe, save_persona
+            try:
+                key = save_persona(str(msg.get("persona", ""))[:1])
+            except ValueError as e:
+                send_to_active_client({"status": "error", "message": str(e)})
+                return
+            send_to_active_client({"status": "guide_ack", "action": action, **describe(key),
+                                   "message": f"{describe(key)['name']} will be used from the next start."})
+            return
         test = action if action in GESTURES else None
         if test is None:
             send_to_active_client({
@@ -3744,7 +3755,21 @@ def main() -> None:
             )
         except Exception:
             pass
-        print("[Daemon] X11 display is ready. Starting initial wake-up and ambient alive mode...")
+        boot = os.environ.get("GUIDER_BOOT_ACTIVITY", "guide_mode").strip().lower()
+        if boot in ("guide", "guide_mode"):
+            # Guider-We: start straight into Guide Mode, which greets
+            # ("Hi, I am Guider-We, your eye ...") and asks M or F.
+            print("[Daemon] X11 display is ready. Starting Guider-We Guide Mode...")
+            script_info, err = find_script("guide_mode")
+            if script_info:
+                ok, res = execution_manager.start_script(script_info, handle_completion_callback)
+                if ok:
+                    return
+                print(f"[Daemon] Guide Mode did not start ({res}); starting alive mode instead.")
+            else:
+                print(f"[Daemon] Guide Mode not found ({err}); starting alive mode instead.")
+        else:
+            print("[Daemon] X11 display is ready. Starting initial wake-up and ambient alive mode...")
         execution_manager.start_ambient(greeting=True)
 
     threading.Thread(target=ambient_bootstrap, daemon=True).start()

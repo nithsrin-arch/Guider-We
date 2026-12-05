@@ -130,9 +130,10 @@ def main() -> None:
 
     # Disable framework wakeup for uncalibrated motors so initialization does
     # not request homing before a safe reference position has been established.
+    # Guider-We: never wake (home) the motors when the robot starts.
     gigi = Character(
         character_name="fuzzy",
-        wakeup=calibrated,
+        wakeup=False,
         activity="Showcase Alive",
     )
     gigi.face.overlay_text = None
@@ -177,55 +178,26 @@ def main() -> None:
         elif ANNOUNCE_BT_ID_ON_WAKEUP and not is_first_bt_connection_done():
             spoken_id = get_robot_spoken_bt_id()
             greeting_text = (
-                f"Hello everyone! I am Gigi {spoken_id}, "
-                "it is wonderful to meet you today!"
+                f"Hi, I am Guider-We {spoken_id}, your eye. "
+                "Trust me, I am there for you."
             )
         else:
-            greeting_text = (
-                "Hello everyone! I am Gigi. "
-                "It is wonderful to meet you today!"
-            )
+            greeting_text = "Hi, I am Guider-We, your eye. Trust me, I am there for you."
+
 
         if not args.no_greeting or args.identify:
-            if calibrated:
-                print(
-                    "[Alive Mode] Robot is calibrated. "
-                    "Playing initial greeting with wave..."
-                )
-                gigi.run_character(
-                    viseme_data={
-                        "text": greeting_text,
-                        "file": None,
-                    },
-                    movement_data="wave_hello",
-                )
-                print(
-                    "[Alive Mode] Homing motors and releasing hold currents "
-                    "to save battery..."
-                )
-                if gigi.movement:
-                    gigi.movement.home_position()
-                    gigi.movement.release()
-            else:
-                # Never request a wave or home movement without calibration.
-                print(
-                    "[Alive Mode] Robot is UNCALIBRATED! "
-                    "Greeting vocally without moving motors..."
-                )
-                gigi.run_character(
-                    viseme_data={
-                        "text": greeting_text,
-                        "file": None,
-                    }
-                )
-                if gigi.movement:
-                    gigi.movement.release()
+            # Guider-We: greet by voice only - no wave, no homing, motors stay off.
+            print("[Alive Mode] Greeting by voice (motors stay still)...")
+            gigi.run_character(
+                viseme_data={
+                    "text": greeting_text,
+                    "file": None,
+                }
+            )
         else:
             print("[Alive Mode] Resuming ambient alive mode (skipping greeting).")
-            if gigi.movement:
-                if calibrated:
-                    gigi.movement.home_position()
-                gigi.movement.release()
+        if gigi.movement:
+            gigi.movement.release()
 
         # --- Screen-only ambient animation ---
         last_look_around_time: float = time.time()

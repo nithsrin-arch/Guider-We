@@ -132,6 +132,16 @@ CHARACTERS: Dict[str, Dict[str, Any]] = {
         },
     },
 }
+
+# Guider-We F / Guider-We M: the eyes-only face with two eye styles (drawn by
+# gigi.expression.binocular_eyes). Both use the "guider face." frames.
+for _key, _style in (("guider_f", "female"), ("guider_m", "male")):
+    CHARACTERS[_key] = {
+        **CHARACTERS["guider"],
+        "name": _key,
+        "part_sequence": {k: list(v) for k, v in CHARACTERS["guider"]["part_sequence"].items()},
+        "eye_style": _style,
+    }
 """Character identifiers mapped to renderer-facing sprite templates.
 
 All characters use frame 1 for idle, frames 1 through 7 for blinking, and

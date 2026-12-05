@@ -52,6 +52,7 @@ from gigi.guide.detector import Detection, GuideDetector, draw_detections
 from gigi.guide.dialogue import ROBOT_NAME, GuideDialogue, Intent, describe_scene, parse_decision, parse_intent
 from gigi.guide.events import ControlQueue, EventReporter
 from gigi.guide.feedback import FeedbackController
+from gigi.guide.persona import PERSONA_QUESTION, STARTUP_GREETING, load_persona, parse_persona, persona, save_persona
 from gigi.guide.navigator import (STOP_WARNING, GuidanceUpdate, HazardAssessor, HazardEvent, Navigator,
                                   resolve_target, summarize_route)
 
@@ -89,6 +90,9 @@ class GuideIO:
     def pump(self, seconds: float) -> None:
         """Wait while keeping the face display alive."""
         time.sleep(seconds)
+
+    def set_persona(self, key: str) -> None:
+        """Guider-We M / F: switch face eye style and voice (no-op without a robot)."""
 
     def close(self) -> None:
         pass
@@ -279,6 +283,21 @@ class GigiRobotIO(GuideIO):
             logger.error("Listening failed: %s", exc)
             return ""
 
+    def set_persona(self, key: str) -> None:
+        from gigi.guide.persona import persona
+
+        p = persona(key)
+        speech = getattr(self.robot, "speech", None)
+        if speech is not None and hasattr(speech, "set_gender"):
+            try:
+                speech.set_gender(p["gender"])
+            except Exception as exc:
+                logger.warning("Could not switch the voice: %s", exc)
+        face = getattr(self.robot, "face", None)
+        eyes = self.eyes if self.eyes is not None else getattr(face, "binocular_eyes", None)
+        if eyes is not None and hasattr(eyes, "set_style"):
+            eyes.set_style(p["eye_style"])
+
     def get_frame(self) -> np.ndarray | None:
         vision = getattr(self.robot, "vision", None)
         return vision.get_latest_frame() if vision is not None else None
@@ -433,6 +452,8 @@ class GuideSession:
         self._control_thread: threading.Thread | None = None
         self._deferred: "queue.Queue[dict[str, Any]]" = queue.Queue()
         self._control_lock = threading.Lock()
+        self.persona = "f"
+        self._persona_chosen = False
 
     # -- helpers ----------------------------------------------------------------
     def set_state(self, state: str) -> None:
@@ -465,6 +486,7 @@ class GuideSession:
             "running": not self._stop.is_set(),
             "state": self.state,
             "target": self.target_name,
+            "persona": self.persona,
             "guidance": self.last_guidance.to_dict() if self.last_guidance else None,
             "hazard": self.last_hazard.to_dict() if self.last_hazard else None,
             "decision": self.pending_decision.decision if self.pending_decision else None,
@@ -684,6 +706,11 @@ class GuideSession:
             except (TypeError, ValueError):
                 self.camera_interval = 1.0
             self._last_frame_sent = 0.0
+        elif action == "persona":                 # Guider-We M / F chosen in the app
+            key = str(cmd.get("persona", "")).lower()[:1]
+            if key in ("m", "f"):
+                self._persona_chosen = True
+                self.set_persona(key)
         elif action == "help":
             self.enter_help()
         elif action == "reload_config":
@@ -936,15 +963,47 @@ class GuideSession:
         self._perception.start()
         self.start_control_thread()
         self.publish(force=True)
+        self.persona = load_persona()
+        self.io.set_persona(self.persona)                  # saved face + voice until the person chooses
+        self.say(STARTUP_GREETING)
         if not getattr(self.io, "hearing_available", True):
             self.reporter.emit("no_microphone")
             self.say("I can't hear right now because no microphone is connected. "
                      "Please use the app to tell me where to go.")
+        if getattr(self.cfg, "ask_persona", True):
+            self.choose_persona()
         if target or self.cfg.target:
-            self.say(f"Hi, I'm {ROBOT_NAME}, your guide.")
             self.start_target(target or self.cfg.target)
         else:
             self.say(self.dialogue.greeting())
+
+    # -- Guider-We M / F -----------------------------------------------------------------
+    def set_persona(self, key: str, announce: bool = True) -> None:
+        key = save_persona(key)
+        self.persona = key
+        self.io.set_persona(key)
+        self.reporter.emit("persona", **{"persona": key, "name": persona(key)["name"],
+                                         "gender": persona(key)["gender"]})
+        if announce:
+            self.say(f"Okay, I am {persona(key)['spoken']}.")
+
+    def choose_persona(self) -> None:
+        """Ask "Guider-We M or Guider-We F?" and switch face and voice to the answer."""
+        self.reporter.emit("persona_question", current=self.persona)
+        for attempt in range(2):
+            self.say(PERSONA_QUESTION if attempt == 0 else "Please say M, or F.")
+            choice = parse_persona(self.hear(self.cfg.listen_timeout))
+            self.poll_control()                       # the app may have answered instead
+            if getattr(self, "_persona_chosen", False):
+                self._persona_chosen = False
+                return
+            if choice is not None:
+                self.set_persona(choice)
+                return
+            if not getattr(self.io, "hearing_available", True):
+                break
+        self.set_persona(self.persona, announce=False)
+        self.say(f"I'll stay {persona(self.persona)['spoken']}. You can change it in the app any time.")
 
     def tick(self) -> None:
         self.poll_control()

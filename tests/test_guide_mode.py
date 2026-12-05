@@ -74,7 +74,7 @@ def hand_kinds(session):
 
 def make_session(frames, replies=(), **cfg_overrides):
     cfg = GuideConfig.from_dict({"arrival_frames": 2, "speak_interval": 0.0, "listen_timeout": 0.01,
-                                 "decision_timeout": 0.2, **cfg_overrides})
+                                 "decision_timeout": 0.2, "ask_persona": False, **cfg_overrides})
     sio = FakeIO(replies)
     reporter = EventReporter(stream=io.StringIO(), status_file=Path(_TMP) / "status_test.json")
     session = GuideSession(sio, cfg, detector=FakeDetector(frames), reporter=reporter,
@@ -769,6 +769,105 @@ class TestStepsAndAvoidance(unittest.TestCase):
         session.shutdown()
 
 
+class FakePersonaIO(FakeIO):
+    def __init__(self, replies=()):
+        super().__init__(replies)
+        self.personas = []
+
+    def set_persona(self, key):
+        self.personas.append(key)
+
+
+class TestPersona(unittest.TestCase):
+    """Guider-We M / F: asked at start, switches face + voice, remembered."""
+
+    def setUp(self):
+        from gigi.guide.persona import persona_path
+        persona_path().unlink(missing_ok=True)
+
+    def session(self, replies):
+        cfg = GuideConfig.from_dict({"listen_timeout": 0.01, "speak_interval": 0.0, "ask_persona": True})
+        sio = FakePersonaIO(replies)
+        reporter = EventReporter(stream=io.StringIO(), status_file=Path(_TMP) / "status_p.json")
+        s = GuideSession(sio, cfg, detector=FakeDetector([[]]), reporter=reporter,
+                         control=ControlQueue(Path(_TMP) / "control_p.jsonl"))
+        return s, sio
+
+    def test_parse(self):
+        from gigi.guide.persona import parse_persona as p
+        self.assertEqual(p("Guider-We M"), "m")
+        self.assertEqual(p("guider we f please"), "f")
+        self.assertEqual(p("the male one"), "m")
+        self.assertEqual(p("female"), "f")
+        self.assertEqual(p("em"), "m")
+        self.assertIsNone(p("I don't know if I want it"))
+        self.assertIsNone(p("take me to the door"))
+
+    def test_start_greets_asks_and_switches(self):
+        from gigi.guide.persona import load_persona
+        s, sio = self.session(["Guider-We M"])
+        s.start()
+        self.assertEqual(sio.spoken[0], "Hi, I am Guider-We, your eye. Trust me, I am there for you.")
+        self.assertIn("Do you want Guider-We M, or Guider-We F?", sio.spoken)
+        self.assertIn("Okay, I am Guider-We M.", sio.spoken)
+        self.assertEqual(sio.personas, ["f", "m"])           # saved F first, then the choice
+        self.assertEqual(load_persona(), "m")
+        self.assertFalse(any("Gigi" in t for t in sio.spoken))
+        s.shutdown()
+
+    def test_no_answer_keeps_the_saved_persona(self):
+        from gigi.guide.persona import save_persona
+        save_persona("m")
+        s, sio = self.session([])
+        s.start()
+        self.assertIn("Please say M, or F.", sio.spoken)
+        self.assertTrue(any("I'll stay Guider-We M" in t for t in sio.spoken))
+        self.assertEqual(sio.personas[-1], "m")
+        s.shutdown()
+
+    def test_app_can_choose(self):
+        s, sio = self.session([])
+        s.handle_control({"action": "persona", "persona": "F"})
+        self.assertEqual(sio.personas, ["f"])
+        self.assertEqual(s.snapshot()["persona"], "f")
+
+    def test_boot_starts_guide_mode_and_no_motor_wakeup(self):
+        daemon = (PROJECT_ROOT / "src/gigi/core/daemon.py").read_text()
+        self.assertIn('os.environ.get("GUIDER_BOOT_ACTIVITY", "guide_mode")', daemon)
+        robot = (PROJECT_ROOT / "src/gigi/core/robot.py").read_text()
+        self.assertIn("Movement(auto_home=False)", robot)
+        alive = (PROJECT_ROOT / "src/gigi/activities/alive_mode/alive_mode.py").read_text()
+        self.assertNotIn("I am Gigi", alive)
+        self.assertNotIn('movement_data="wave_hello"', alive)
+        self.assertNotIn("home_position()", alive)
+
+    def test_eye_styles_and_faces(self):
+        import runpy
+        chars = runpy.run_path(str(PROJECT_ROOT / "src/gigi/expression/face_definitions.py"))["CHARACTERS"]
+        self.assertEqual(chars["guider_m"]["eye_style"], "male")
+        self.assertEqual(chars["guider_f"]["eye_style"], "female")
+        mod = runpy.run_path(str(PROJECT_ROOT / "src/gigi/expression/binocular_eyes.py"))
+        imgs = {}
+        for style in ("female", "male"):
+            img = np.full((720, 1280, 3), (0, 242, 255), dtype=np.uint8)
+            mod["BinocularEyes"](band=0.85, style=style).draw_cv(img)
+            imgs[style] = img
+        self.assertFalse((imgs["female"] == imgs["male"]).all())
+
+    def test_male_voice_is_lower_and_same_length(self):
+        src = (PROJECT_ROOT / "src/gigi/expression/speech.py").read_text()
+        ns = {"np": np}
+        exec(src[src.index("def _wsola("):src.index("MALE_PITCH = ")], ns)
+        sr = 16000
+        t = np.arange(sr) / sr
+        y = (0.5 * np.sin(2 * np.pi * 200 * t)).astype(np.float32)
+        z = ns["pitch_shift"](y, 0.78, sr)
+        self.assertLess(abs(len(z) - len(y)), 10)
+        freq = np.fft.rfftfreq(len(z), 1 / sr)[np.argmax(np.abs(np.fft.rfft(z * np.hanning(len(z)))))]
+        self.assertAlmostEqual(freq, 156, delta=6)
+        self.assertIn('activity_name = f"{activity_name} M"', src)   # male recordings cached apart
+
+
 class TestGuiderFace(unittest.TestCase):
     """Eyes-only face: no nose, no lips."""
 
@@ -798,7 +897,8 @@ class TestGuiderFace(unittest.TestCase):
 
     def test_guider_is_the_default_face(self):
         src = (PROJECT_ROOT / "src/gigi/expression/face_display.py").read_text()
-        self.assertIn('os.environ.get("GIGI_FACE", "guider")', src)
+        self.assertIn('os.environ.get("GIGI_FACE", "")', src)
+        self.assertIn("saved_face()", src)
 
     def test_eyes_use_the_characters_eye_band(self):
         import runpy

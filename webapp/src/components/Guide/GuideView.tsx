@@ -128,7 +128,7 @@ const QUICK_TARGETS = ['door', 'exit', 'chair', 'stairs', 'table', 'elevator', '
 const HAND_ACTIONS: { key: string; label: string; color: string; meaning: string }[] = [
   { key: 'pat', label: '🤚 Test pat', color: '#1F9D6B', meaning: 'gentle right-hand pat – you have arrived' },
   { key: 'tap', label: '✋ Test tap', color: '#F08C00', meaning: 'quick firm right-hand taps – hazard nearby (stop sign, bike, dog…)' },
-  { key: 'warn', label: '🚨 Stop warning', color: '#E5384F', meaning: 'tap + Gigi says “Stop! Stop! Stop!” – emergency (vehicle or stairs in the path, or “help”)' },
+  { key: 'warn', label: '🚨 Stop warning', color: '#E5384F', meaning: 'tap + Guider-We says “Stop! Stop! Stop!” – emergency (vehicle or stairs in the path, or “help”)' },
 ];
 
 const STATE_META: Record<string, { label: string; color: string; icon: string }> = {
@@ -230,6 +230,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
   const guidance = guideStatus?.guidance;
   const hazard = guideStatus?.hazard;
   const decision = guideStatus?.decision;
+  const persona: string = guideStatus?.persona || '';
   const detections: any[] = guideStatus?.detections || [];
   const detector = guideStatus?.detector || {};
   const feedback = guideStatus?.feedback || {};
@@ -458,6 +459,14 @@ export const GuideView: React.FC<GuideViewProps> = ({
             </View>
           </View>
         )}
+
+        <View style={[g.row, { marginTop: 8 }]}>
+          <Text style={[g.small, { marginTop: 0, fontWeight: '700' }]}>Voice & face:</Text>
+          <Btn label={`${persona === 'f' ? '✔ ' : ''}👩 Guider-We F`} color={persona === 'f' ? '#B04BE0' : '#A3A0BA'}
+            onPress={() => onControl('persona', { persona: 'f' })} flex />
+          <Btn label={`${persona === 'm' ? '✔ ' : ''}👨 Guider-We M`} color={persona === 'm' ? '#0E8BD8' : '#A3A0BA'}
+            onPress={() => onControl('persona', { persona: 'm' })} flex />
+        </View>
 
         <View style={g.rowWrap}>
           <Btn label="👀 What do you see?" color="#48446B" onPress={() => onControl('describe')} off={!isGuideRunning} />

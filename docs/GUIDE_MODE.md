@@ -414,6 +414,29 @@ At the new rates this is roughly 60 % less detection CPU while guiding and
 Lower `fps` further if the robot still browns out; a weak battery remains the
 most likely cause of sudden power-offs.
 
+## Start-up: Guider-We, Guide Mode by default, M or F
+
+When the robot starts it goes **straight into Guide Mode** (no Gigi greeting,
+no motor wake-up – the servos stay still until a pat or tap is needed) and says:
+
+> "Hi, I am Guider-We, your eye. Trust me, I am there for you."
+> "Do you want Guider-We M, or Guider-We F?"
+
+Answer "M" / "Guider-We M" / "male" or "F" / "Guider-We F" / "female" (or press
+**👨 Guider-We M / 👩 Guider-We F** in the website's Guide tab, any time). The
+robot answers "Okay, I am Guider-We M." and switches:
+
+| | Guider-We F | Guider-We M |
+|---|---|---|
+| Face | blue eyes, lashes, thin arched brows | brown eyes, thick straight brows |
+| Voice | the robot's voice | the same voice pitched down (deeper) |
+
+No answer → it keeps the last choice (saved in `data/guide/persona.json`; it
+is also used by every other activity). Settings: `ask_persona` (on).
+`GUIDER_BOOT_ACTIVITY=alive` (in the robot service's environment) brings back
+the old start in Alive Mode; `GIGI_FACE=fuzzy` the old face; `GUIDER_PERSONA=m|f`
+forces one persona.
+
 ## Directions in steps and avoiding people
 
 Distance comes from the camera picture: the detector's box height is
