@@ -836,6 +836,28 @@ class HeadsetInputStream:
         self.close()
 
 
+def airpods_only() -> bool:
+    """True (default): listen ONLY through the AirPods; the robot's microphone stays off.
+
+    Set ``GUIDER_MIC=any`` in the robot service's environment to allow the
+    robot's own microphone again when no AirPods are listening.
+    """
+    return os.environ.get("GUIDER_MIC", "airpods").strip().lower() != "any"
+
+
+_last_mic_off_note = 0.0
+
+
+def note_robot_mic_off() -> None:
+    """Log (at most every 30 s) that nothing is listening because the AirPods are not ready."""
+    global _last_mic_off_note
+    now = time.time()
+    if now - _last_mic_off_note >= 30.0:
+        _last_mic_off_note = now
+        print("[Headset] Robot microphone is OFF (AirPods only). Connect the AirPods in 'Talk & hear' "
+              "mode to talk to the robot, or type in the app.")
+
+
 def open_input_stream(samplerate: int, callback: Any, blocksize: int = 8192,
                       probe_seconds: float = 0.6) -> HeadsetInputStream | None:
     """Start recording from the headset microphone, or return None to use the robot's mic."""
@@ -843,9 +865,8 @@ def open_input_stream(samplerate: int, callback: Any, blocksize: int = 8192,
     if st is None:
         known = active()
         if known is not None:
-            print(f"[Headset] Not using the AirPods microphone (mode={known.get('mode', 'talk')}, "
-                  f"audio={known.get('active_profile', '?')}); choose 'Talk & hear' to listen through them. "
-                  "Using the robot microphone.")
+            print(f"[Headset] Not using the AirPods microphone (mode={known.get('mode', 'talk')}); "
+                  "choose 'Talk & hear' to listen through them.")
         return None
     if shutil.which("arecord") is None:
         print("[Headset] arecord is missing (alsa-utils); using the robot microphone.")
@@ -871,8 +892,8 @@ def open_input_stream(samplerate: int, callback: Any, blocksize: int = 8192,
         err = (proc.stderr.read() if proc.stderr else b"").decode(errors="replace").strip()
         if attempt == 0 and _maybe_reconnect_for_mic(st):
             continue
-        print(f"[Headset] AirPods microphone not available ({err[-200:] or 'arecord exited'}); "
-              "using the robot microphone. Check the AirPods are out of the case and connected.")
+        print(f"[Headset] AirPods microphone not available ({err[-200:] or 'arecord exited'}). "
+              "Check the AirPods are out of the case and connected.")
         return None
     return None
 

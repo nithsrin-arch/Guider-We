@@ -340,6 +340,11 @@ HCI; if *Talk & hear* connects but the robot hears nothing, use *Hear only*
 and the robot's microphone. The robot's Bluetooth link to your computer and
 the AirPods share one radio, so audio can occasionally stutter.
 
+**AirPods only.** The robot's own microphone is never used: the robot hears
+you only through the AirPods (*🎙️ Talk & hear*). Without them it says "I listen
+through your AirPods…" and you can type in the app. `GUIDER_MIC=any` in the
+robot service's environment allows the robot microphone again.
+
 **AirPods microphone.** In *🎙️ Talk & hear* mode the robot listens through
 the AirPods microphone in every activity (it retries the AirPods' call channel
 on every listen and reconnects them at most every 90 s if it is missing, e.g.

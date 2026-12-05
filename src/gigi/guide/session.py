@@ -198,7 +198,15 @@ def build_robot() -> Any:
     import gigi.core.robot as robot_module
 
     headset_mic = use_headset_mic(robot_module)
-    if getattr(robot_module, "HAS_HEARING", False) and not headset_mic and not microphone_available():
+    try:
+        from gigi.hardware.headset import airpods_only
+    except Exception:
+        airpods_only = lambda: False  # noqa: E731
+    if airpods_only() and not headset_mic:
+        # Only the AirPods listen; hearing switches on when they are connected.
+        logger.warning("AirPods (Talk & hear) not set up - starting without hearing; the robot mic stays off.")
+        robot_module.HAS_HEARING = False
+    elif getattr(robot_module, "HAS_HEARING", False) and not headset_mic and not microphone_available():
         logger.warning("No microphone found - starting guide mode without hearing.")
         robot_module.HAS_HEARING = False
     # wakeup=False: Movement() already homes the servos once; a second
@@ -1024,8 +1032,8 @@ class GuideSession:
         self.say(STARTUP_GREETING)
         if not getattr(self.io, "hearing_available", True):
             self.reporter.emit("no_microphone")
-            self.say("I can't hear right now because no microphone is connected. "
-                     "Please use the app to tell me where to go.")
+            self.say("I listen through your AirPods. Connect them in the app to talk to me, "
+                     "or use the app to tell me where to go.")
         if getattr(self.cfg, "ask_persona", True):
             self.choose_persona()
         if target or self.cfg.target:

@@ -792,8 +792,16 @@ class Hearing:
             headset_stream = _headset.open_input_stream(INPUT_SAMPLE_RATE, callback, 8192)
             if headset_stream is not None:
                 return headset_stream
+            if _headset.airpods_only():
+                # Guider-We: the robot's own microphone is never used.
+                _headset.note_robot_mic_off()
+                time.sleep(1.0)               # no busy loop while waiting for the AirPods
+                return None
         except Exception as e:
             print(f"[Hearing] Headset microphone check failed: {e}")
+            if os.environ.get("GUIDER_MIC", "airpods").strip().lower() != "any":
+                time.sleep(1.0)
+                return None
         with self.stream_lock:
             stream = None
             try:
