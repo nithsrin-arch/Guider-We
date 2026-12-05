@@ -273,10 +273,12 @@ class TestNoMicrophone(unittest.TestCase):
         sys.modules["gigi.hardware.calibration"] = fake_calib
         orig = sess.microphone_available
         sess.microphone_available = lambda: True  # mic "listed" but opening it fails
+        os.environ["GUIDER_MIC"] = "any"          # robot microphone allowed (not the default)
         try:
             io_ = sess.GigiRobotIO()
         finally:
             sess.microphone_available = orig
+            os.environ.pop("GUIDER_MIC", None)
             for k, v in saved.items():
                 if v is None:
                     sys.modules.pop(k, None)
@@ -291,7 +293,7 @@ class TestNoMicrophone(unittest.TestCase):
         session.start()
         for _ in range(8):
             session.tick()
-        notices = [s for s in sio.spoken if "no microphone" in s]
+        notices = [s for s in sio.spoken if "listen through your AirPods" in s]
         self.assertEqual(len(notices), 1)
         self.assertFalse(any("Where would you like to go? For example" in s for s in sio.spoken))
         self.assertFalse(session.snapshot()["hearing"])
@@ -1202,7 +1204,7 @@ class TestHeadsetProfiles(unittest.TestCase):
             self.assertIn(f"bluealsa:DEV={self.MAC},PROFILE=sco", args)
             self.assertIn("-r 48000", args)
             self.assertFalse(stream.active)
-            # "Hear only" (A2DP) has no microphone: the robot's own mic is used.
+            # "Hear only" (A2DP) has no microphone: nothing from the AirPods.
             hs.save_state({"mac": self.MAC, "mode": "listen", "enabled": True, "active_profile": "a2dp"})
             self.assertIsNone(hs.open_input_stream(48000, lambda *a: None, probe_seconds=0.1))
         finally:
@@ -1225,6 +1227,20 @@ class TestHeadsetProfiles(unittest.TestCase):
         finally:
             os.environ["PATH"] = old_path
             del os.environ["GIGI_HEADSET_DIR"]
+
+    def test_robot_microphone_never_used(self):
+        import gigi.hardware.headset as hs
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        try:
+            self.assertTrue(hs.airpods_only())                    # default: AirPods only
+            os.environ["GUIDER_MIC"] = "any"
+            self.assertFalse(hs.airpods_only())
+        finally:
+            os.environ.pop("GUIDER_MIC", None)
+            del os.environ["GIGI_HEADSET_DIR"]
+        src = (PROJECT_ROOT / "src/gigi/perception/hearing.py").read_text()
+        body = src[src.index("def _open_input_stream"):]
+        self.assertLess(body.index("_headset.airpods_only()"), body.index("sd.InputStream("))
 
     def test_airpods_microphone_falls_back_when_unavailable(self):
         import gigi.hardware.headset as hs
