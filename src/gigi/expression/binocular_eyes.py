@@ -30,11 +30,19 @@ import numpy as np
 # Eye area of the face sprites: the top 41 % of the image (see face_definitions).
 EYE_BAND = 0.41
 
+# Guider-We F / M eye styles. Colours are BGR (OpenCV).
+EYE_STYLES: dict[str, dict] = {
+    "plain": {"iris": (150, 95, 40), "lashes": False, "brow": None},
+    "female": {"iris": (160, 100, 35), "lashes": True, "brow": "arch"},    # blue eyes, lashes, thin arched brows
+    "male": {"iris": (35, 75, 125), "lashes": False, "brow": "thick"},     # brown eyes, thick straight brows
+}
+
 
 class BinocularEyes:
     def __init__(self, enabled: bool = True, smoothing: float = 0.35, fps: float = 20.0,
-                 band: float = EYE_BAND) -> None:
+                 band: float = EYE_BAND, style: str = "plain") -> None:
         self.enabled = enabled
+        self.style = style if style in EYE_STYLES else "plain"
         self.band = band              # fraction of the screen height used by the eyes
         self.smoothing = smoothing
         self.fps = fps
@@ -60,6 +68,13 @@ class BinocularEyes:
 
     def look_center(self) -> None:
         self.look(0.0, 0.0)
+
+    def set_style(self, style: str) -> None:
+        """Switch the eye style ("female", "male", "plain") and redraw."""
+        if style in EYE_STYLES and style != self.style:
+            self.style = style
+            if self._face is not None:
+                self._request_redraw(self._face)
 
     def blink(self, duration: float = 0.18) -> None:
         self._blink_until = time.time() + duration
@@ -138,10 +153,12 @@ class BinocularEyes:
         ring = max(3, r // 14)
         ink = (40, 40, 40)
         lid_color = tuple(int(c * 0.82) for c in panel)          # skin-tone lid, a little darker than the face
-        for (cx, cy) in g["centers"]:
+        style = EYE_STYLES.get(self.style, EYE_STYLES["plain"])
+        iris = style["iris"]
+        for side, (cx, cy) in enumerate(g["centers"]):
             cv2.circle(img, (cx, cy), r, (250, 250, 250), -1, cv2.LINE_AA)                  # eyeball
             ix, iy = int(cx + ox), int(cy + oy)
-            cv2.circle(img, (ix, iy), ir, (150, 95, 40), -1, cv2.LINE_AA)                   # iris (BGR)
+            cv2.circle(img, (ix, iy), ir, iris, -1, cv2.LINE_AA)                             # iris (BGR)
             cv2.circle(img, (ix, iy), pr, (15, 15, 15), -1, cv2.LINE_AA)                    # pupil
             cv2.circle(img, (ix - pr // 2, iy - pr // 2), max(2, pr // 3), (255, 255, 255), -1, cv2.LINE_AA)
             if openness < 0.99:
@@ -160,6 +177,35 @@ class BinocularEyes:
                     if half > 2:                                                            # lid edge (lashes)
                         cv2.ellipse(img, (cx, y_lid), (half, max(2, int(r * 0.10))), 0, 0, 180, ink, ring, cv2.LINE_AA)
             cv2.circle(img, (cx, cy), r + ring // 2, ink, ring, cv2.LINE_AA)                  # outline on top
+            self._draw_brow_and_lashes(img, style, side, cx, cy, r, ring, openness)
+
+    @staticmethod
+    def _draw_brow_and_lashes(img: np.ndarray, style: dict, side: int, cx: int, cy: int, r: int,
+                              ring: int, openness: float) -> None:
+        import math
+
+        import cv2
+
+        brow_ink = (30, 40, 60)
+        outer = -1 if side == 0 else 1            # screen-left eye: outer corner is on the left
+        if style.get("lashes") and openness > 0.02:
+            # Three curled lashes at the outer top of each eye.
+            for k, deg in enumerate((188, 206, 224)):
+                a = math.radians(deg if outer < 0 else 540 - deg)   # mirror for the right eye
+                x0, y0 = cx + (r + ring) * math.cos(a), cy + (r + ring) * math.sin(a)
+                length = r * (0.24 - 0.03 * k)
+                x1, y1 = x0 + length * math.cos(a - outer * 0.35), y0 + length * math.sin(a - outer * 0.35)
+                cv2.line(img, (int(x0), int(y0)), (int(x1), int(y1)), (25, 25, 25), max(3, ring), cv2.LINE_AA)
+        brow = style.get("brow")
+        if brow == "arch":
+            cv2.ellipse(img, (cx + outer * int(r * 0.08), int(cy - r * 1.02)), (int(r * 0.78), int(r * 0.30)), 0, 200, 340,
+                        brow_ink, max(3, ring), cv2.LINE_AA)
+        elif brow == "thick":
+            t = max(6, r // 6)
+            y = int(cy - r * 1.12)
+            tilt = -int(r * 0.03)                 # almost flat, inner end a touch higher: a calm, kind look
+            inner_x, outer_x = cx - outer * int(r * 0.80), cx + outer * int(r * 0.85)
+            cv2.line(img, (outer_x, max(t // 2, y - tilt)), (inner_x, max(t // 2, y + tilt)), brow_ink, t, cv2.LINE_AA)
 
     # -- drawing: pygame surface -------------------------------------------------------
     def draw_pygame(self, surface: Any) -> None:
@@ -183,7 +229,8 @@ class BinocularEyes:
             pygame.draw.circle(surface, (40, 40, 40), (cx, cy), r + max(2, r // 14))
             pygame.draw.circle(surface, (250, 250, 250), (cx, cy), r)
             ix, iy = int(cx + ox), int(cy + oy)
-            pygame.draw.circle(surface, (40, 95, 150), (ix, iy), ir)     # iris (RGB)
+            b, gc, rc = EYE_STYLES.get(self.style, EYE_STYLES["plain"])["iris"]
+            pygame.draw.circle(surface, (rc, gc, b), (ix, iy), ir)     # iris (RGB)
             pygame.draw.circle(surface, (15, 15, 15), (ix, iy), pr)
             pygame.draw.circle(surface, (255, 255, 255), (ix - pr // 2, iy - pr // 2), max(2, pr // 3))
             if lid > 0:
@@ -196,6 +243,12 @@ class BinocularEyes:
         try:
             # Use the face's own eye area (taller on the eyes-only "guider" face).
             self.band = float(face.character["part_slices"]["Eyes"][1])
+        except Exception:
+            pass
+        try:
+            style = face.character.get("eye_style")
+            if style in EYE_STYLES:
+                self.style = style
         except Exception:
             pass
         try:

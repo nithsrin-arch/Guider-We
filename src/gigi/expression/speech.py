@@ -201,6 +201,56 @@ recorded_speech_filename = str(ASSETS_DIR / "recorded_speech" / "recorded.json")
 audio_path = str(ASSETS_DIR / "audio") + "/"
 
 
+def _wsola(y: np.ndarray, rate: float, sr: int) -> np.ndarray:
+    """Change speed by ``rate`` (>1 faster) without changing pitch (WSOLA)."""
+    y = np.asarray(y, dtype=np.float32)
+    n = max(64, int(sr * 0.03) // 2 * 2)
+    hop = n // 2
+    tol = n // 4
+    win = np.hanning(n).astype(np.float32)
+    out_len = int(len(y) / rate)
+    padded = np.concatenate([np.zeros(tol, np.float32), y, np.zeros(n + 2 * tol, np.float32)])
+    out = np.zeros(out_len + 2 * n, np.float32)
+    norm = np.zeros_like(out)
+    delta = 0
+    k = 0
+    while True:
+        ideal = int(k * hop * rate) + tol
+        start = ideal + delta
+        if start + n > len(padded) or k * hop + n > len(out):
+            break
+        out[k * hop:k * hop + n] += padded[start:start + n] * win
+        norm[k * hop:k * hop + n] += win
+        natural = start + hop
+        nxt = int((k + 1) * hop * rate) + tol
+        lo, hi = max(0, nxt - tol), min(len(padded) - n, nxt + tol)
+        if hi <= lo or natural + n > len(padded):
+            break
+        corr = np.correlate(padded[lo:hi + n], padded[natural:natural + n], mode="valid")
+        delta = lo + int(np.argmax(corr)) - nxt
+        k += 1
+    return (out / np.maximum(norm, 1e-3))[:out_len]
+
+
+def pitch_shift(y: np.ndarray, factor: float, sr: int) -> np.ndarray:
+    """Shift pitch by ``factor`` (<1 = deeper) and keep the length."""
+    y = np.asarray(y, dtype=np.float32)
+    if len(y) < 256 or abs(factor - 1.0) < 1e-3:
+        return y
+    slow_len = int(len(y) / factor)
+    slowed = np.interp(np.linspace(0, len(y) - 1, slow_len), np.arange(len(y)), y).astype(np.float32)
+    shifted = _wsola(slowed, 1.0 / factor, sr)
+    peak = float(np.max(np.abs(shifted))) if shifted.size else 0.0
+    if peak > 0.99:
+        shifted = shifted * (0.99 / peak)
+    return shifted
+
+
+# Guider-We M: the robot's voice model is a female voice; the male voice is the
+# same voice pitched down (no extra model to download or run).
+MALE_PITCH = 0.78
+
+
 def generate_random_filename(extension: str = "txt") -> str:
     """Generate a UUID-based filename without creating a file.
 
@@ -664,6 +714,10 @@ class Speech:
         Raises:
             OSError: If the speech directory cannot be created.
         """
+        self.base_activity = activity_name
+        if activity_name and getattr(self, "gender", "female") == "male":
+            # Guider-We M: keep male recordings apart from the female ones.
+            activity_name = f"{activity_name} M"
         self.activity = activity_name
         if self.activity:
             self.activity_speech_path = base_assets_path + self.activity + "/speech/"
@@ -673,6 +727,20 @@ class Speech:
             os.makedirs(self.activity_speech_path)
         if self.activity not in self.recorded_audio:
             self.recorded_audio[self.activity] = {}
+
+    def set_gender(self, gender: str) -> None:
+        """Switch voice (Guider-We M = "male", F = "female") from the next sentence on."""
+        gender = "male" if str(gender).lower().startswith("m") else "female"
+        if gender == getattr(self, "gender", "female"):
+            return
+        self.gender = gender
+        self.set_activity(getattr(self, "base_activity", self.activity))
+        try:
+            lang_entry = self.lanugage_speakers[self.languages[0]][1]
+            if isinstance(lang_entry, dict):
+                self.speaker = lang_entry.get(self.gender, next(iter(lang_entry.values())))
+        except Exception:
+            pass
 
     def save_recorded_audio(self) -> None:
         """Write the complete in-memory recording index as UTF-8 JSON.
@@ -817,6 +885,12 @@ class Speech:
                     audio = audio_part if num_parts == 0 else torch.cat((audio, audio_part), dim=0)
                     num_parts += 1
                 wav = audio.numpy()
+
+        if getattr(self, "gender", "female") == "male" and TTS_MODEL == "nix":
+            try:
+                wav = pitch_shift(wav, MALE_PITCH, int(self.wav_sr))
+            except Exception as e:
+                print(f"[Speech] Male voice pitch shift failed: {e}")
 
         # Duplicate mono synthesis into stereo for the pygame output path.
         stereo_audio = np.column_stack((wav, wav))

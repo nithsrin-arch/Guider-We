@@ -151,7 +151,15 @@ class Face:
         self.IMAGE_OPTION = IMAGE_OPTION
         # Guider-We: the default face is the eyes-only "guider" face (no nose or
         # lips). GIGI_FACE=fuzzy (or another character) restores another face.
-        face_override = os.environ.get("GIGI_FACE", "guider").strip()
+        face_override = os.environ.get("GIGI_FACE", "").strip()
+        if not face_override:
+            # Guider-We M / F (saved choice) -> "guider_m" / "guider_f".
+            try:
+                from gigi.guide.persona import saved_face
+
+                face_override = saved_face()
+            except Exception:
+                face_override = "guider"
         if character == "fuzzy" and face_override in characters:
             character = face_override
         self.character = characters[character]

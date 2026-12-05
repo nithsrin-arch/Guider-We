@@ -151,7 +151,7 @@ class Character:
         self,
         character_name: str = "fuzzy",
         child: bool = False,
-        gender: str = 'female',
+        gender: str | None = None,
         full_screen: bool = True,
         wakeup: bool = False,
         activity: str | None = None,
@@ -162,7 +162,8 @@ class Character:
         Args:
             character_name: Face asset identifier.
             child: Select the child speech configuration.
-            gender: Speech voice gender selection.
+            gender: Speech voice gender selection; None = the saved Guider-We
+                persona (M = "male", F = "female").
             full_screen: Request fullscreen rendering on robot hardware.
             wakeup: Display idle expression and home movement during startup.
             activity: Initial activity label, or None.
@@ -182,6 +183,13 @@ class Character:
                 self.face.generate_face(parts_selected=basic_sequences["idle"])
         else:
             self.face = None
+        if gender is None:
+            try:
+                from gigi.guide.persona import saved_gender
+
+                gender = saved_gender()
+            except Exception:
+                gender = 'female'
         if HAS_SPEECH:
             self.speech = Speech(child=child, gender=gender, languages=self.languages)
         else:
@@ -209,7 +217,9 @@ class Character:
 
         if HAS_MOVEMENT:
             try:
-                self.movement = Movement()
+                # Guider-We: motors stay still at start unless the activity asks
+                # for a wake-up (no homing of every servo on each start).
+                self.movement = Movement(auto_home=False)
                 if wakeup:
                     self.movement.home_position()
             except Exception as e:
