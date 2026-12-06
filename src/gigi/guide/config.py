@@ -113,11 +113,12 @@ class GuideConfig:
     # --- Safety / decisions ----------------------------------------------
     hazards_enabled: bool = True
     hazard_cooldown: float = 6.0         # seconds before repeating the same hazard
-    decision_timeout: float = 10.0       # seconds to wait for a yes/no answer
+    decision_timeout: float = 15.0       # seconds to wait for a yes/no (then left/right) answer
 
     # --- Conversation -----------------------------------------------------
     listen_timeout: float = 18.0         # one listening window (seconds)
-    listen_continuous: bool = True       # keep listening the whole window, even across pauses
+    listen_continuous: bool = True       # wait the whole window for the person to start talking
+    end_of_speech: float = 1.0           # seconds of quiet after the person talks = they finished (was 18 s: slow)
     announce_listening: bool = True      # say "Listening mode is on. You can talk now." at each new turn
     ask_persona: bool = False            # ask "Guider-We M or Guider-We F?" at start (off: start as M, switch in the app)
     use_llm: bool = False                # free-form chat via the configured LLM client

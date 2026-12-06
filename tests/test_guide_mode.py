@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -806,6 +807,10 @@ class FakePersonaIO(FakeIO):
     def set_persona(self, key):
         self.personas.append(key)
 
+    def show_text(self, text):
+        self.screen = getattr(self, "screen", [])
+        self.screen.append(text)
+
 
 class TestPersona(unittest.TestCase):
     """Guider-We M / F: asked at start, switches face + voice, remembered."""
@@ -837,7 +842,9 @@ class TestPersona(unittest.TestCase):
         s, sio = self.session(["Guider-We F"])
         s.cfg.ask_persona = GuideConfig().ask_persona          # default: do not ask
         s.start()
-        self.assertEqual(sio.spoken[0], "Guide mode is on.")
+        self.assertEqual(sio.spoken[0], "Entered guide mode.")
+        self.assertIn("Where should I take you?", " ".join(sio.spoken))
+        self.assertIn("Guide mode", sio.screen)
         self.assertNotIn("Do you want Guider-We M, or Guider-We F?", sio.spoken)
         self.assertEqual(sio.personas, ["m"])                 # starts as Guider-We M
         self.assertEqual(load_persona(), "m")
@@ -889,7 +896,7 @@ class TestPersona(unittest.TestCase):
         self.assertIn("Movement(auto_home=False)", robot)
         alive = (PROJECT_ROOT / "src/gigi/activities/alive_mode/alive_mode.py").read_text()
         self.assertNotIn("I am Gigi", alive)
-        self.assertNotIn('movement_data="wave_hello"', alive)
+        self.assertNotIn('movement_data="wave_hello"', alive)            # only the left-shoulder greeting
         self.assertNotIn("home_position()", alive)
 
     def test_greeting_parts_with_two_second_pauses(self):
@@ -909,6 +916,17 @@ class TestPersona(unittest.TestCase):
             hs.save_state({**hs.load_state(), "connected_at": 200.0})
             self.assertTrue(ann.check().startswith("AirPods are connected."))
             self.assertIsNone(ann.check())                        # only once
+            # Said through the ROBOT speaker (even if AirPods-only output) and shown on screen.
+            hs.save_state({**hs.load_state(), "mirror": False})
+            self.assertTrue(hs.speaker_muted())
+            said, shown = [], []
+            hs.announce_on_robot("AirPods are connected.",
+                                 lambda t: said.append((t, hs.speaker_muted())), shown.append, seconds=0.05)
+            self.assertEqual(said, [("AirPods are connected.", False)])
+            self.assertEqual(shown, ["AirPods connected"])
+            time.sleep(0.2)
+            self.assertEqual(shown, ["AirPods connected", None])        # screen card cleared
+            hs._speaker_forced_until = 0.0
         finally:
             del os.environ["GIGI_HEADSET_DIR"]
 
@@ -949,6 +967,129 @@ class TestPersona(unittest.TestCase):
         freq = np.fft.rfftfreq(len(z), 1 / sr)[np.argmax(np.abs(np.fft.rfft(z * np.hanning(len(z)))))]
         self.assertAlmostEqual(freq, 156, delta=6)
         self.assertIn('activity_name = f"{activity_name} M"', src)   # male recordings cached apart
+
+
+class TestDecisionAndMic(unittest.TestCase):
+    """Decision: yes/no through the AirPods; after "no" ask turn right / turn left. Faster, more sensitive mic."""
+
+    def test_parse_turn(self):
+        from gigi.guide.dialogue import parse_turn
+        self.assertEqual(parse_turn("turn left"), "left")
+        self.assertEqual(parse_turn("Turn right please"), "right")
+        self.assertEqual(parse_turn("lift"), "left")
+        self.assertIsNone(parse_turn("not right now"))
+        self.assertIsNone(parse_turn("yes"))
+
+    def decide(self, replies):
+        frames = [[det("traffic light", 0.2, 0.2, 0.08, 0.1)]]
+        session, sio = make_session(frames, replies=replies)
+        session.start(target="door")
+        TestSessionFlow.run_ticks(None, session, 1)
+        return session, sio
+
+    def test_question_asks_yes_or_no(self):
+        session, sio = self.decide(["yes"])
+        self.assertTrue(any("Please say yes, or no." in s for s in sio.spoken))
+        self.assertEqual(session.state, "guiding")
+        session.shutdown()
+
+    def test_no_then_turn_left(self):
+        session, sio = self.decide(["no", "turn left"])
+        self.assertTrue(any("turn right, or turn left" in s for s in sio.spoken))
+        self.assertTrue(any(s.startswith("Okay. Turn left now") for s in sio.spoken))
+        self.assertEqual(session.state, "guiding")
+        self.assertEqual(session._target_side(), "left")   # obstacles are passed on the chosen side
+        session.shutdown()
+
+    def test_turn_right_as_the_answer(self):
+        session, sio = self.decide(["turn right"])
+        self.assertTrue(any(s.startswith("Okay. Turn right now") for s in sio.spoken))
+        session.shutdown()
+
+    def test_no_and_no_direction_waits(self):
+        session, sio = self.decide(["no"])
+        self.assertEqual(session.state, "paused")
+        session.shutdown()
+
+    def test_mic_boost_amplifies_soft_speech_without_clipping_loud(self):
+        from gigi.hardware.headset import MicBoost
+        b = MicBoost(max_gain=6)
+        t = np.arange(4800) / 48000.0
+        soft = (800 * np.sin(2 * np.pi * 200 * t)).astype(np.int16)
+        for _ in range(5):
+            out = b.process(soft)
+        self.assertGreater(np.max(np.abs(out)), 3000)        # soft voice made louder
+        loud = (20000 * np.sin(2 * np.pi * 200 * t)).astype(np.int16)
+        out = b.process(loud)
+        self.assertLessEqual(np.max(np.abs(out.astype(np.int32))), 32767)
+        self.assertLessEqual(np.max(np.abs(out)), 20000)     # loud voice not boosted
+        quiet = np.full(4800, 10, dtype=np.int16)
+        b2 = MicBoost(max_gain=6)
+        self.assertLessEqual(np.max(np.abs(b2.process(quiet))), 20)   # hiss not blown up
+
+    def test_listening_ends_soon_after_the_person_stops(self):
+        from gigi.guide.session import GigiRobotIO
+        self.assertLessEqual(GuideConfig().end_of_speech, 1.5)
+        seen = {}
+
+        class H:
+            silence_duration = 3.5
+            texts = []
+
+        class R:
+            hearing = H()
+
+            def listen_backchannel(self, timeout, show_camera_feed=False):
+                seen["silence"] = self.hearing.silence_duration
+                self.hearing.texts.append("take me to the door")
+
+        io = GigiRobotIO.__new__(GigiRobotIO)
+        io.robot, io.continuous, io.continuous_now, io.end_of_speech = R(), True, True, 1.0
+        self.assertEqual(io.listen(18.0), "take me to the door")
+        self.assertEqual(seen["silence"], 1.0)               # not 18 s any more
+        self.assertEqual(R.hearing.silence_duration, 3.5)
+
+
+class TestMinCenterGestures(unittest.TestCase):
+    """Alert tap: right shoulder MIN -> CENTER. Greeting: left shoulder MIN -> CENTER."""
+
+    class Mv:
+        is_calibrated = True
+
+        def __init__(self):
+            self.seqs, self.released = [], 0
+
+        def move_sequence(self, seq):
+            self.seqs.append(seq)
+
+        def release(self):
+            self.released += 1
+
+    def test_tap_uses_right_shoulder_min_then_center(self):
+        mv = self.Mv()
+        HandFeedback(mv, "right_elbow").tap(wait=True)
+        seq = mv.seqs[0]
+        self.assertEqual({j for f in seq for j in f["motors"]}, {"right_shoulder"})
+        values = [f["motors"]["right_shoulder"] for f in seq]
+        self.assertEqual(values[0], 0.0)
+        self.assertIn(-1.0, values)                 # -1 = calibrated MIN (85 on this robot)
+        self.assertEqual(values[-1], 0.0)           # back to CENTER (476)
+        self.assertEqual(mv.released, 1)
+
+    def test_greeting_uses_left_shoulder_min_then_center(self):
+        from gigi.guide.feedback import greeting_wave
+        mv = self.Mv()
+        greeting_wave(mv, wait=True)
+        seq = mv.seqs[0]
+        self.assertEqual({j for f in seq for j in f["motors"]}, {"left_shoulder"})
+        values = [f["motors"]["left_shoulder"] for f in seq]
+        self.assertEqual((values[0], min(values), values[-1]), (0.0, -1.0, 0.0))
+
+    def test_normalized_units_map_to_calibration(self):
+        src = (PROJECT_ROOT / "src/gigi/expression/movement.py").read_text()
+        self.assertIn("(angle - m_center) / (m_center - m_min)", src)   # -1 = MIN, 0 = CENTER
+        alive = (PROJECT_ROOT / "src/gigi/activities/alive_mode/alive_mode.py").read_text()
+        self.assertIn("greeting_wave(gigi.movement)", alive)
 
 
 class TestGuiderFace(unittest.TestCase):
@@ -1511,7 +1652,7 @@ class TestConfigAndDaemon(unittest.TestCase):
         from gigi.guide.dialogue import ROBOT_NAME, GuideDialogue
 
         self.assertEqual(ROBOT_NAME, "Guider-We")
-        self.assertIn("Guider-We", GuideDialogue.greeting())
+        self.assertIn("Where should I take you?", GuideDialogue.greeting())
         self.assertEqual(parse_intent("hey guider, take me to the door").target, "door")
 
     def test_daemon_guide_commands(self):

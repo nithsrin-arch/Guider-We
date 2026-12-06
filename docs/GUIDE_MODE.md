@@ -10,13 +10,13 @@ robot and the person. **No extra motors** are used.
 | **Pat on arrival** | When the target is centred and close for a few frames, the **right arm** gives a gentle pat and the robot says *"You have reached the door!"*. |
 | **Alerts** | Stop sign, traffic light, bicycle, dog, obstacle → quick **right-hand taps** + a spoken warning. |
 | **Emergencies** | Vehicle or stairs right in the path, or the person says *"help"* → right-hand taps (start immediately, even while talking) + **"Stop! Stop! Stop!"** through the speaker. |
-| **Decision phase** | At a stop sign, traffic light or stairs the robot asks *"Do you want to wait here, or continue carefully?"*. The person answers by voice (or the operator taps YES/NO in the app). |
+| **Decision phase** | At a stop sign, traffic light, crosswalk or stairs the robot asks *"Do you want to continue? Please say yes, or no."* (answer through the AirPods, or YES/NO in the app). **Yes** → continue carefully. **No** → *"Do you want to turn right, or turn left?"*; the person says *"turn right"* / *"turn left"* and the robot guides that way (obstacles are passed on that side for 20 s). No direction heard → it waits. |
 | **Vision** | The **original gigi model** first (`yolo11n.onnx`, COCO: stop sign, traffic light, vehicles, people, chairs …). The new indoor + outdoor model (`guide_vision.onnx`: door, stairs, street light …) is loaded **only** when the original is missing or cannot see the requested destination. One model at a time. |
 | **Speech-to-text** | The **main gigi repo's recogniser, unchanged**: SenseVoice on the NPU if `sense-voice-encoder.rknn` is on the robot, otherwise faster-whisper on the CPU. |
 | **Low power** | Detection 3×/s while guiding, 1×/s otherwise, on 2 CPU threads, skipped when the camera view has not changed. |
 | **Exact locations** | Printable ArUco markers mapped to place names (`kitchen` = marker 1, `classroom` = marker 2). |
 | **Conversation** | *"take me to the door"*, *"door"*, *"where is the exit"*, *"what do you see"*, *"stop"*, *"continue"*, *"help"*, *"goodbye"*. Optional LLM small talk. |
-| **Arms** | Right arm = pat / tap feedback. Left arm = the hello wave at start-up. |
+| **Arms** | Alert tap = right shoulder to its calibrated MIN, back to CENTER. Greeting = left shoulder to MIN, back to CENTER. |
 
 ## State machine
 
@@ -231,7 +231,7 @@ python -m unittest tests/test_guide_mode.py
 |---|---|
 | `{"command":"guide_status"}` | Current state, target, guidance, hazard, detections, config, model info. |
 | `{"command":"guide_config","config":{...}}` | Read (no `config`) or merge-and-save settings. |
-| `{"command":"guide_control","action":"set_target","target":"door"}` | Actions: `set_target`, `text` (person's words), `say`, `pause`, `resume`, `describe`, `pat`, `tap`, `warn` (tap + "Stop! Stop! Stop!"), `decision` (`answer`: yes/no), `help`, `stop`. `pat`/`tap` also work when guide mode isn't running (hand test). |
+| `{"command":"guide_control","action":"set_target","target":"door"}` | Actions: `set_target`, `text` (person's words), `say`, `pause`, `resume`, `describe`, `pat`, `tap`, `warn` (tap + "Stop! Stop! Stop!"), `decision` (`answer`: yes/no/left/right), `help`, `stop`. `pat`/`tap` also work when guide mode isn't running (hand test). |
 
 While guide mode runs, the robot pushes `{"status":"guide_event","event":...}`
 messages (`state`, `said`, `heard`, `guidance`, `hazard`, `decision`, `arrived`,
@@ -500,3 +500,40 @@ their own thread, so they work at once even while the robot is listening.
 
 > ⚠️ Guide mode is an assistive **prototype**. Always test with a sighted
 > helper nearby; it does not replace a cane, a guide dog or traffic judgement.
+
+## Calibrated gestures
+
+Both gestures use the calibration saved on the robot (normalized -1 = MIN,
+0 = CENTER), so with the current calibration:
+
+| Gesture | Joint | Path (PWM) |
+|---|---|---|
+| Alert / tap | Right shoulder (CH6) | 476 → **85** (MIN) → 476 (CENTER) |
+| Greeting | Left shoulder (CH8) | 375 → **120** (MIN) → 375 (CENTER) |
+
+The greeting runs while the robot says "I am Guider-We … Your eye … Trust me,
+I am there." After each gesture the servos are released (no holding torque).
+If you recalibrate, the gestures follow the new MIN/CENTER automatically.
+
+## Announcements
+
+* **AirPods connected** – when the AirPods connect, the robot says "AirPods are
+  connected." through its **own speaker** (even when the AirPods are set as the
+  only output) and shows **"AirPods connected"** on the face screen for 8 s.
+* **Entering guide mode** – when Guide Mode is started from the website the
+  robot says "Entered guide mode." and asks "Where should I take you? For
+  example, say: the door, a chair, or the exit." The screen shows
+  "Guide mode / Where should I take you?" for about 10 s.
+
+## Listening speed and AirPods sensitivity
+
+* **Faster answers** – the robot waits up to 18 s for you to *start*
+  talking, but once you have spoken it only waits **1 s** of quiet
+  (`end_of_speech`) before it acts. (Before, it waited the full 18 s after you
+  finished, which is why answers felt slow.)
+* **More sensitive AirPods microphone** – the AirPods' call microphone is
+  quiet, so the robot boosts it automatically (up to 6×, set
+  `GUIDER_MIC_GAIN` in the robot service environment to change it, e.g. `8`
+  for even more), and uses a more sensitive voice detector while listening
+  through the AirPods. Loud speech is turned down so it does not distort, and
+  near-silence is not boosted, so background hiss is not taken as speech.

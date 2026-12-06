@@ -89,6 +89,34 @@ def _has(text: str, phrases: Sequence[str]) -> bool:
     return any(re.search(rf"(?:^|\b){re.escape(p)}(?:\b|$)", text) for p in phrases)
 
 
+YES_NO_PROMPT = "Please say yes, or no."
+TURN_PROMPT = "Okay. Do you want to turn right, or turn left? Please say turn right, or turn left."
+_LEFT = ["left", "lift", "loft"]      # how speech recognition sometimes writes "left"
+_RIGHT = ["right", "write", "rite", "wright"]
+
+
+def parse_turn(text: str) -> str | None:
+    """'turn left' / 'go right' / 'left' -> "left" / "right"; else None."""
+    t = _clean(text)
+    if not t:
+        return None
+    if _has(t, ["right now", "all right", "alright", "that's right", "you're right"]) and not _has(t, ["turn", "go"]):
+        return None
+    left, right = _has(t, _LEFT), _has(t, _RIGHT)
+    if left and not right:
+        return "left"
+    if right and not left:
+        return "right"
+    if left and right:                              # both said: the last one counts
+        words = t.split()
+        for w in reversed(words):
+            if w in _LEFT:
+                return "left"
+            if w in _RIGHT:
+                return "right"
+    return None
+
+
 def parse_decision(text: str) -> str | None:
     """Return ``"yes"``, ``"no"`` or ``None`` for a decision-phase answer."""
     t = _clean(text)
@@ -198,8 +226,7 @@ class GuideDialogue:
     # Canned lines -----------------------------------------------------------
     @staticmethod
     def greeting() -> str:
-        return (f"As {ROBOT_NAME}, I'll watch the way with my camera, tell you where "
-                "to turn, and give you a pat when we arrive. Where would you like to go?")
+        return "Where should I take you? For example, say: the door, a chair, or the exit."
 
     @staticmethod
     def ask_destination() -> str:
