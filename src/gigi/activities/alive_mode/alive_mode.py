@@ -213,8 +213,12 @@ def main() -> None:
         try:
             from gigi.hardware.headset import ConnectAnnouncer
 
+            from gigi.hardware.headset import face_text
+
+            # Spoken through the robot's speaker and shown on the screen.
             ConnectAnnouncer().start(
-                lambda text: gigi.run_character(viseme_data={"text": text, "file": None}))
+                lambda text: gigi.run_character(viseme_data={"text": text, "file": None}),
+                show=face_text(getattr(gigi, "face", None)))
         except Exception as e:
             print(f"[Alive Mode] AirPods announcer not available: {e}")
 

@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -806,6 +807,10 @@ class FakePersonaIO(FakeIO):
     def set_persona(self, key):
         self.personas.append(key)
 
+    def show_text(self, text):
+        self.screen = getattr(self, "screen", [])
+        self.screen.append(text)
+
 
 class TestPersona(unittest.TestCase):
     """Guider-We M / F: asked at start, switches face + voice, remembered."""
@@ -837,7 +842,9 @@ class TestPersona(unittest.TestCase):
         s, sio = self.session(["Guider-We F"])
         s.cfg.ask_persona = GuideConfig().ask_persona          # default: do not ask
         s.start()
-        self.assertEqual(sio.spoken[0], "Guide mode is on.")
+        self.assertEqual(sio.spoken[0], "Entered guide mode.")
+        self.assertIn("Where should I take you?", " ".join(sio.spoken))
+        self.assertIn("Guide mode", sio.screen)
         self.assertNotIn("Do you want Guider-We M, or Guider-We F?", sio.spoken)
         self.assertEqual(sio.personas, ["m"])                 # starts as Guider-We M
         self.assertEqual(load_persona(), "m")
@@ -909,6 +916,17 @@ class TestPersona(unittest.TestCase):
             hs.save_state({**hs.load_state(), "connected_at": 200.0})
             self.assertTrue(ann.check().startswith("AirPods are connected."))
             self.assertIsNone(ann.check())                        # only once
+            # Said through the ROBOT speaker (even if AirPods-only output) and shown on screen.
+            hs.save_state({**hs.load_state(), "mirror": False})
+            self.assertTrue(hs.speaker_muted())
+            said, shown = [], []
+            hs.announce_on_robot("AirPods are connected.",
+                                 lambda t: said.append((t, hs.speaker_muted())), shown.append, seconds=0.05)
+            self.assertEqual(said, [("AirPods are connected.", False)])
+            self.assertEqual(shown, ["AirPods connected"])
+            time.sleep(0.2)
+            self.assertEqual(shown, ["AirPods connected", None])        # screen card cleared
+            hs._speaker_forced_until = 0.0
         finally:
             del os.environ["GIGI_HEADSET_DIR"]
 
@@ -1553,7 +1571,7 @@ class TestConfigAndDaemon(unittest.TestCase):
         from gigi.guide.dialogue import ROBOT_NAME, GuideDialogue
 
         self.assertEqual(ROBOT_NAME, "Guider-We")
-        self.assertIn("Guider-We", GuideDialogue.greeting())
+        self.assertIn("Where should I take you?", GuideDialogue.greeting())
         self.assertEqual(parse_intent("hey guider, take me to the door").target, "door")
 
     def test_daemon_guide_commands(self):

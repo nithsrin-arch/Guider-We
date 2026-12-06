@@ -514,3 +514,13 @@ Both gestures use the calibration saved on the robot (normalized -1 = MIN,
 The greeting runs while the robot says "I am Guider-We … Your eye … Trust me,
 I am there." After each gesture the servos are released (no holding torque).
 If you recalibrate, the gestures follow the new MIN/CENTER automatically.
+
+## Announcements
+
+* **AirPods connected** – when the AirPods connect, the robot says "AirPods are
+  connected." through its **own speaker** (even when the AirPods are set as the
+  only output) and shows **"AirPods connected"** on the face screen for 8 s.
+* **Entering guide mode** – when Guide Mode is started from the website the
+  robot says "Entered guide mode." and asks "Where should I take you? For
+  example, say: the door, a chair, or the exit." The screen shows
+  "Guide mode / Where should I take you?" for about 10 s.

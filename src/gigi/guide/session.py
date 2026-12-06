@@ -95,6 +95,9 @@ class GuideIO:
     def set_persona(self, key: str) -> None:
         """Guider-We M / F: switch face eye style and voice (no-op without a robot)."""
 
+    def show_text(self, text: str | None) -> None:
+        """Show a short text card on the face screen (``None`` clears it)."""
+
     def close(self) -> None:
         pass
 
@@ -324,6 +327,11 @@ class GigiRobotIO(GuideIO):
             if previous_silence is not None:
                 hearing.silence_duration = previous_silence
 
+    def show_text(self, text: str | None) -> None:
+        face = getattr(self.robot, "face", None)
+        if face is not None:
+            face.overlay_text = text
+
     def set_persona(self, key: str) -> None:
         from gigi.guide.persona import persona
 
@@ -401,6 +409,12 @@ class SimIO(GuideIO):
             import cv2
 
             self.cap = cv2.VideoCapture(video if video else camera)
+
+    def show_text(self, text: str | None) -> None:
+        self.screen = getattr(self, "screen", [])
+        self.screen.append(text)
+        if text:
+            self.out(f"SCREEN 🖥: {text}")
 
     def say(self, text: str) -> None:
         self.spoken.append(text)
@@ -1048,12 +1062,13 @@ class GuideSession:
         self.publish(force=True)
         self.persona = load_persona()
         self.io.set_persona(self.persona)                  # saved face + voice until the person chooses
-        self.say("Guide mode is on.")                     # started from the website (demo)
+        self.io.show_text("Guide mode")
+        self.say("Entered guide mode.")                   # started from the website (demo)
         self._announcer = None
         try:
             from gigi.hardware.headset import ConnectAnnouncer
 
-            self._announcer = ConnectAnnouncer().start(self.say_now)
+            self._announcer = ConnectAnnouncer().start(self.say_now, show=self.io.show_text)
         except Exception as exc:
             logger.warning("AirPods announcer not available: %s", exc)
         if not getattr(self.io, "hearing_available", True):
@@ -1065,7 +1080,11 @@ class GuideSession:
         if target or self.cfg.target:
             self.start_target(target or self.cfg.target)
         else:
+            self.io.show_text("Guide mode\nWhere should I take you?")
             self.say(self.dialogue.greeting())
+            t = threading.Timer(10.0, self.io.show_text, args=(None,))
+            t.daemon = True
+            t.start()
 
     # -- Guider-We M / F -----------------------------------------------------------------
     def set_persona(self, key: str, announce: bool = True) -> None:

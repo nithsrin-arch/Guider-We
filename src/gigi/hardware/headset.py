@@ -722,8 +722,20 @@ def mirror_play(wav_path: str) -> bool:
         return False
 
 
+_speaker_forced_until = 0.0
+
+
+def force_robot_speaker(seconds: float = 8.0) -> None:
+    """For the next ``seconds``, speech plays on the robot's own speaker even if
+    the AirPods are set to be the only output (used for "AirPods are connected")."""
+    global _speaker_forced_until
+    _speaker_forced_until = max(_speaker_forced_until, time.time() + seconds)
+
+
 def speaker_muted() -> bool:
     """True when the headset should be the ONLY output (mirror switched off)."""
+    if time.time() < _speaker_forced_until:
+        return False
     st = active()
     return bool(st is not None and not st.get("mirror", True))
 
@@ -837,6 +849,8 @@ class HeadsetInputStream:
 
 
 CONNECTED_MESSAGE = "AirPods are connected."
+CONNECTED_SCREEN_TEXT = "AirPods connected"
+SCREEN_SECONDS = 8.0
 
 
 class ConnectAnnouncer:
@@ -862,13 +876,15 @@ class ConnectAnnouncer:
             return CONNECTED_MESSAGE
         return None
 
-    def start(self, speak: Any) -> "ConnectAnnouncer":
+    def start(self, speak: Any, show: Any = None) -> "ConnectAnnouncer":
+        """``speak(text)`` says it (on the robot speaker); ``show(text|None)`` puts it on the screen."""
         def _loop() -> None:
             while not self._stop.wait(self.interval):
                 try:
                     msg = self.check()
                     if msg:
-                        speak(msg)
+                        print(f"[Headset] {CONNECTED_MESSAGE}")
+                        announce_on_robot(msg, speak, show)
                 except Exception as exc:
                     print(f"[Headset] Announcement failed: {exc}")
 
@@ -877,6 +893,29 @@ class ConnectAnnouncer:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+def announce_on_robot(msg: str, speak: Any, show: Any = None,
+                      screen_text: str = CONNECTED_SCREEN_TEXT, seconds: float = SCREEN_SECONDS) -> None:
+    """Say ``msg`` through the robot's speaker and show ``screen_text`` on the face screen."""
+    if show is not None:
+        try:
+            show(screen_text)
+            t = threading.Timer(seconds, show, args=(None,))
+            t.daemon = True
+            t.start()
+        except Exception as exc:
+            print(f"[Headset] Screen message failed: {exc}")
+    force_robot_speaker(seconds)
+    speak(msg)
+
+
+def face_text(face: Any) -> Any:
+    """``show(text)`` for a FaceDisplay: a text card on the face (``None`` clears it)."""
+    def _show(text: str | None) -> None:
+        if face is not None:
+            face.overlay_text = text
+    return _show
 
 
 def airpods_only() -> bool:

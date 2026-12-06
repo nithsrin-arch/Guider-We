@@ -198,8 +198,7 @@ class GuideDialogue:
     # Canned lines -----------------------------------------------------------
     @staticmethod
     def greeting() -> str:
-        return (f"As {ROBOT_NAME}, I'll watch the way with my camera, tell you where "
-                "to turn, and give you a pat when we arrive. Where would you like to go?")
+        return "Where should I take you? For example, say: the door, a chair, or the exit."
 
     @staticmethod
     def ask_destination() -> str:
