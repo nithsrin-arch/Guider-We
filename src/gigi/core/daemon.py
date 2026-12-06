@@ -3755,7 +3755,7 @@ def main() -> None:
             )
         except Exception:
             pass
-        boot = os.environ.get("GUIDER_BOOT_ACTIVITY", "guide_mode").strip().lower()
+        boot = os.environ.get("GUIDER_BOOT_ACTIVITY", "alive").strip().lower()  # Guide Mode starts from the website
         if boot in ("guide", "guide_mode"):
             # Guider-We: start straight into Guide Mode, which greets
             # ("Hi, I am Guider-We, your eye ...") and asks M or F.

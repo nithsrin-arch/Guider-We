@@ -422,13 +422,25 @@ At the new rates this is roughly 60 % less detection CPU while guiding and
 Lower `fps` further if the robot still browns out; a weak battery remains the
 most likely cause of sudden power-offs.
 
-## Start-up: Guider-We, Guide Mode by default, M or F
+## Start-up: Guider-We (Guide Mode from the website), M or F
 
-When the robot starts it goes **straight into Guide Mode** (no Gigi greeting,
-no motor wake-up – the servos stay still until a pat or tap is needed), as
-**Guider-We M**, and says:
+When the robot starts it shows the Guider-We face (no Gigi greeting, no motor
+wake-up – the servos stay still until a pat or tap is needed), as
+**Guider-We M**, and says, with a 2-second pause between the parts:
 
-> "Hi, I am Guider-We, your eye. Trust me, I am there for you."
+> "I am Guider-We." … "Your eye." … "Trust me, I am there."
+
+It does **not** go into Guide Mode by itself: start Guide Mode from the
+website (Guide tab) when you want to demo it; it then says "Guide mode is on."
+(`GUIDER_BOOT_ACTIVITY=guide_mode` makes the robot start straight in Guide Mode.)
+
+**AirPods.** When you connect the AirPods from the website the robot says
+"AirPods are connected. You can talk to me through them."
+
+**Listening.** In Guide Mode, at each new turn the robot says "Listening mode
+is on. You can talk now." and then listens continuously for 18 seconds
+(`listen_timeout`, `listen_continuous`, `announce_listening`); quick yes/no
+questions still stop as soon as you finish speaking.
 
 It does not ask M or F. To change, press **👨 Guider-We M / 👩 Guider-We F** in
 the website's Guide tab (any time, also when Guide Mode is not running), or

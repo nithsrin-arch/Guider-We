@@ -339,7 +339,7 @@ def connect(mac: str, mode: str = "talk", mirror: bool = True) -> dict[str, Any]
         return {"ok": False, "message": f"Connected, but could not write the audio settings: {exc}", "log": log}
     name = parse_info(btctl("info", mac, timeout=8)[1]).get("name", mac)
     save_state({"mac": mac, "name": name, "mode": mode, "active_profile": profile, "mirror": bool(mirror),
-                "enabled": True, "volume": get_volume(), "updated": time.time()})
+                "enabled": True, "volume": get_volume(), "updated": time.time(), "connected_at": time.time()})
     what = "microphone + speaker" if profile == "sco" else "sound only"
     return {"ok": True, "message": f"{name} connected ({what}). {note}".strip(), "log": log}
 
@@ -834,6 +834,49 @@ class HeadsetInputStream:
 
     def __exit__(self, *exc: Any) -> None:
         self.close()
+
+
+CONNECTED_MESSAGE = "AirPods are connected."
+
+
+class ConnectAnnouncer:
+    """Lets the running activity say "AirPods are connected." after a Connect.
+
+    The daemon connects the AirPods, but the robot's voice lives in the
+    activity process, so the activity watches the saved state for a new
+    ``connected_at`` time and speaks when it changes.
+    """
+
+    def __init__(self, interval: float = 1.5) -> None:
+        self.interval = interval
+        self._stop = threading.Event()
+        self._last = float(load_state().get("connected_at", 0.0) or 0.0)   # don't announce old ones
+
+    def check(self) -> str | None:
+        st = load_state()
+        ts = float(st.get("connected_at", 0.0) or 0.0)
+        if ts > self._last:
+            self._last = ts
+            if st.get("mode", "talk") == "talk":
+                return CONNECTED_MESSAGE + " You can talk to me through them."
+            return CONNECTED_MESSAGE
+        return None
+
+    def start(self, speak: Any) -> "ConnectAnnouncer":
+        def _loop() -> None:
+            while not self._stop.wait(self.interval):
+                try:
+                    msg = self.check()
+                    if msg:
+                        speak(msg)
+                except Exception as exc:
+                    print(f"[Headset] Announcement failed: {exc}")
+
+        threading.Thread(target=_loop, name="airpods-announcer", daemon=True).start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
 
 
 def airpods_only() -> bool:

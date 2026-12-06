@@ -52,7 +52,7 @@ from gigi.guide.detector import Detection, GuideDetector, draw_detections
 from gigi.guide.dialogue import ROBOT_NAME, GuideDialogue, Intent, describe_scene, parse_decision, parse_intent
 from gigi.guide.events import ControlQueue, EventReporter
 from gigi.guide.feedback import FeedbackController
-from gigi.guide.persona import (PERSONA_QUESTION, STARTUP_GREETING, load_persona, parse_persona,
+from gigi.guide.persona import (PERSONA_QUESTION, STARTUP_GREETING, load_persona, parse_persona,  # noqa: F401
                                 parse_switch_request, persona, save_persona)
 from gigi.guide.navigator import (STOP_WARNING, GuidanceUpdate, HazardAssessor, HazardEvent, Navigator,
                                   resolve_target, summarize_route)
@@ -252,6 +252,8 @@ class GigiRobotIO(GuideIO):
                 except Exception as exc:
                     logger.warning("Binocular eyes not available: %s", exc)
         self.hearing_available = bool(getattr(robot, "hearing", None))
+        self.continuous = True
+        self.continuous_now = True     # False for quick yes/no answers
         self.movement = getattr(robot, "movement", None)
         self._own_vision = False
         vision = getattr(robot, "vision", None)
@@ -307,13 +309,20 @@ class GigiRobotIO(GuideIO):
         if not hearing:
             time.sleep(min(timeout, 1.0))
             return ""
+        previous_silence = getattr(hearing, "silence_duration", None)
         try:
             hearing.texts = []
+            if self.continuous and self.continuous_now and previous_silence is not None:
+                # Keep listening for the whole window (15-20 s), even across pauses.
+                hearing.silence_duration = max(float(previous_silence), float(timeout))
             self.robot.listen_backchannel(timeout=timeout, show_camera_feed=False)
             return " ".join(t for t in hearing.texts if isinstance(t, str)).strip()
         except Exception as exc:
             logger.error("Listening failed: %s", exc)
             return ""
+        finally:
+            if previous_silence is not None:
+                hearing.silence_duration = previous_silence
 
     def set_persona(self, key: str) -> None:
         from gigi.guide.persona import persona
@@ -485,6 +494,7 @@ class GuideSession:
         self._deferred: "queue.Queue[dict[str, Any]]" = queue.Queue()
         self._control_lock = threading.Lock()
         self._say_lock = threading.RLock()
+        self._last_listen_end = 0.0
         self.persona = "f"
         self._persona_chosen = False
 
@@ -841,12 +851,21 @@ class GuideSession:
                 logger.error("Control command %s failed: %s", cmd, exc)
 
     # -- listening --------------------------------------------------------------------
-    def hear(self, timeout: float) -> str:
+    LISTENING_MESSAGE = "Listening mode is on. You can talk now."
+
+    def hear(self, timeout: float, announce: bool = False) -> str:
         if self.pending_text:
             text = self.pending_text.pop(0)
         else:
+            if (announce and self.cfg.announce_listening and getattr(self.io, "hearing_available", True)
+                    and self._last_speak >= self._last_listen_end):
+                # A new turn: tell the person they can talk now (not repeated while it keeps listening).
+                self.say(self.LISTENING_MESSAGE)
             self.reporter.emit("listening", timeout=timeout)
+            if hasattr(self.io, "continuous_now"):
+                self.io.continuous_now = announce   # conversation: whole window; yes/no: stop on silence
             text = self.io.listen(timeout)
+            self._last_listen_end = time.time()
         text = (text or "").strip()
         if text:
             self.last_heard = text
@@ -895,7 +914,7 @@ class GuideSession:
             self.say(self.dialogue.chat(intent.text))
 
     def tick_conversation(self) -> None:
-        text = self.hear(self.cfg.listen_timeout)
+        text = self.hear(self.cfg.listen_timeout, announce=True)
         if not text:
             self._empty_listens += 1
             # Without a microphone, don't keep asking out loud: answers come from the app.
@@ -1029,7 +1048,14 @@ class GuideSession:
         self.publish(force=True)
         self.persona = load_persona()
         self.io.set_persona(self.persona)                  # saved face + voice until the person chooses
-        self.say(STARTUP_GREETING)
+        self.say("Guide mode is on.")                     # started from the website (demo)
+        self._announcer = None
+        try:
+            from gigi.hardware.headset import ConnectAnnouncer
+
+            self._announcer = ConnectAnnouncer().start(self.say_now)
+        except Exception as exc:
+            logger.warning("AirPods announcer not available: %s", exc)
         if not getattr(self.io, "hearing_available", True):
             self.reporter.emit("no_microphone")
             self.say("I listen through your AirPods. Connect them in the app to talk to me, "
@@ -1104,6 +1130,8 @@ class GuideSession:
             self._perception.join(timeout=2.0)
         if self._control_thread is not None:
             self._control_thread.join(timeout=1.0)
+        if getattr(self, "_announcer", None) is not None:
+            self._announcer.stop()
         self.feedback.stop()
         self.state = "stopped"
         self.reporter.emit("stopped")
@@ -1128,6 +1156,8 @@ def main(argv: list[str] | None = None) -> int:
         io: GuideIO = SimIO(camera=args.camera, video=args.video, text_input=args.text, script=args.say)
     else:
         io = GigiRobotIO(eyes=cfg.eyes_enabled)
+    if hasattr(io, "continuous"):
+        io.continuous = bool(cfg.listen_continuous)
     session = GuideSession(io, cfg, control=ControlQueue())
     try:
         session.run(target=args.target, max_seconds=args.seconds)

@@ -116,7 +116,9 @@ class GuideConfig:
     decision_timeout: float = 10.0       # seconds to wait for a yes/no answer
 
     # --- Conversation -----------------------------------------------------
-    listen_timeout: float = 7.0
+    listen_timeout: float = 18.0         # one listening window (seconds)
+    listen_continuous: bool = True       # keep listening the whole window, even across pauses
+    announce_listening: bool = True      # say "Listening mode is on. You can talk now." at each new turn
     ask_persona: bool = False            # ask "Guider-We M or Guider-We F?" at start (off: start as M, switch in the app)
     use_llm: bool = False                # free-form chat via the configured LLM client
     language: str = "en"
