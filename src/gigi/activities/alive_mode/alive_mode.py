@@ -186,15 +186,24 @@ def main() -> None:
 
 
         if not args.no_greeting or args.identify:
-            # Guider-We: greet by voice only - no wave, no homing, motors stay off.
-            print("[Alive Mode] Greeting by voice (motors stay still)...")
+            # Guider-We: voice + left-hand greeting (min -> center); no homing of the other motors.
+            print("[Alive Mode] Greeting (left hand min -> center)...")
             if args.identify:
                 gigi.run_character(viseme_data={"text": greeting_text, "file": None})
             else:
                 from gigi.guide.persona import speak_greeting
 
+                # Greeting gesture: left shoulder to its calibrated MIN, back to CENTER.
+                if gigi.movement:
+                    try:
+                        from gigi.guide.feedback import greeting_wave
+
+                        greeting_wave(gigi.movement)
+                    except Exception as e:
+                        print(f"[Alive Mode] Greeting gesture failed: {e}")
                 # "I am Guider-We." (2 s) "Your eye." (2 s) "Trust me, I am there."
                 speak_greeting(lambda text: gigi.run_character(viseme_data={"text": text, "file": None}))
+                time.sleep(2.5)            # let the arm finish before relaxing the servos
         else:
             print("[Alive Mode] Resuming ambient alive mode (skipping greeting).")
         if gigi.movement:

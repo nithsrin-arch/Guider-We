@@ -16,7 +16,7 @@ robot and the person. **No extra motors** are used.
 | **Low power** | Detection 3×/s while guiding, 1×/s otherwise, on 2 CPU threads, skipped when the camera view has not changed. |
 | **Exact locations** | Printable ArUco markers mapped to place names (`kitchen` = marker 1, `classroom` = marker 2). |
 | **Conversation** | *"take me to the door"*, *"door"*, *"where is the exit"*, *"what do you see"*, *"stop"*, *"continue"*, *"help"*, *"goodbye"*. Optional LLM small talk. |
-| **Arms** | Right arm = pat / tap feedback. Left arm = the hello wave at start-up. |
+| **Arms** | Alert tap = right shoulder to its calibrated MIN, back to CENTER. Greeting = left shoulder to MIN, back to CENTER. |
 
 ## State machine
 
@@ -500,3 +500,17 @@ their own thread, so they work at once even while the robot is listening.
 
 > ⚠️ Guide mode is an assistive **prototype**. Always test with a sighted
 > helper nearby; it does not replace a cane, a guide dog or traffic judgement.
+
+## Calibrated gestures
+
+Both gestures use the calibration saved on the robot (normalized -1 = MIN,
+0 = CENTER), so with the current calibration:
+
+| Gesture | Joint | Path (PWM) |
+|---|---|---|
+| Alert / tap | Right shoulder (CH6) | 476 → **85** (MIN) → 476 (CENTER) |
+| Greeting | Left shoulder (CH8) | 375 → **120** (MIN) → 375 (CENTER) |
+
+The greeting runs while the robot says "I am Guider-We … Your eye … Trust me,
+I am there." After each gesture the servos are released (no holding torque).
+If you recalibrate, the gestures follow the new MIN/CENTER automatically.

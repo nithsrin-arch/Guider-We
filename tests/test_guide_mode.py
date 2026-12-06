@@ -889,7 +889,7 @@ class TestPersona(unittest.TestCase):
         self.assertIn("Movement(auto_home=False)", robot)
         alive = (PROJECT_ROOT / "src/gigi/activities/alive_mode/alive_mode.py").read_text()
         self.assertNotIn("I am Gigi", alive)
-        self.assertNotIn('movement_data="wave_hello"', alive)
+        self.assertNotIn('movement_data="wave_hello"', alive)            # only the left-shoulder greeting
         self.assertNotIn("home_position()", alive)
 
     def test_greeting_parts_with_two_second_pauses(self):
@@ -949,6 +949,48 @@ class TestPersona(unittest.TestCase):
         freq = np.fft.rfftfreq(len(z), 1 / sr)[np.argmax(np.abs(np.fft.rfft(z * np.hanning(len(z)))))]
         self.assertAlmostEqual(freq, 156, delta=6)
         self.assertIn('activity_name = f"{activity_name} M"', src)   # male recordings cached apart
+
+
+class TestMinCenterGestures(unittest.TestCase):
+    """Alert tap: right shoulder MIN -> CENTER. Greeting: left shoulder MIN -> CENTER."""
+
+    class Mv:
+        is_calibrated = True
+
+        def __init__(self):
+            self.seqs, self.released = [], 0
+
+        def move_sequence(self, seq):
+            self.seqs.append(seq)
+
+        def release(self):
+            self.released += 1
+
+    def test_tap_uses_right_shoulder_min_then_center(self):
+        mv = self.Mv()
+        HandFeedback(mv, "right_elbow").tap(wait=True)
+        seq = mv.seqs[0]
+        self.assertEqual({j for f in seq for j in f["motors"]}, {"right_shoulder"})
+        values = [f["motors"]["right_shoulder"] for f in seq]
+        self.assertEqual(values[0], 0.0)
+        self.assertIn(-1.0, values)                 # -1 = calibrated MIN (85 on this robot)
+        self.assertEqual(values[-1], 0.0)           # back to CENTER (476)
+        self.assertEqual(mv.released, 1)
+
+    def test_greeting_uses_left_shoulder_min_then_center(self):
+        from gigi.guide.feedback import greeting_wave
+        mv = self.Mv()
+        greeting_wave(mv, wait=True)
+        seq = mv.seqs[0]
+        self.assertEqual({j for f in seq for j in f["motors"]}, {"left_shoulder"})
+        values = [f["motors"]["left_shoulder"] for f in seq]
+        self.assertEqual((values[0], min(values), values[-1]), (0.0, -1.0, 0.0))
+
+    def test_normalized_units_map_to_calibration(self):
+        src = (PROJECT_ROOT / "src/gigi/expression/movement.py").read_text()
+        self.assertIn("(angle - m_center) / (m_center - m_min)", src)   # -1 = MIN, 0 = CENTER
+        alive = (PROJECT_ROOT / "src/gigi/activities/alive_mode/alive_mode.py").read_text()
+        self.assertIn("greeting_wave(gigi.movement)", alive)
 
 
 class TestGuiderFace(unittest.TestCase):

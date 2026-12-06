@@ -127,7 +127,7 @@ const RouteSketch: React.FC<{ points: number[][] }> = ({ points }) => {
 const QUICK_TARGETS = ['door', 'exit', 'chair', 'stairs', 'table', 'elevator', 'toilet', 'kitchen', 'classroom'];
 const HAND_ACTIONS: { key: string; label: string; color: string; meaning: string }[] = [
   { key: 'pat', label: '🤚 Test pat', color: '#1F9D6B', meaning: 'gentle right-hand pat – you have arrived' },
-  { key: 'tap', label: '✋ Test tap', color: '#F08C00', meaning: 'quick firm right-hand taps – hazard nearby (stop sign, bike, dog…)' },
+  { key: 'tap', label: '✋ Test tap', color: '#F08C00', meaning: 'right shoulder goes to its calibrated MIN and back to CENTER – hazard nearby (stop sign, bike, dog…)' },
   { key: 'warn', label: '🚨 Stop warning', color: '#E5384F', meaning: 'tap + Guider-We says “Stop! Stop! Stop!” – emergency (vehicle or stairs in the path, or “help”)' },
 ];
 
@@ -797,7 +797,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
             <Text style={g.h}>Hardware requirements</Text>
             <Text style={g.li}>• Guider-We robot (Orange Pi 5 Pro) with calibrated arm servos (pat uses right_elbow + right_shoulder by default).</Text>
             <Text style={g.li}>• USB camera facing where the person walks (or set “At the person” above).</Text>
-            <Text style={g.li}>• No extra motor is needed. The right arm (right_shoulder + right_elbow) does the pat/tap; the left arm does the hello wave.</Text>
+            <Text style={g.li}>• No extra motor is needed. The right arm (right_shoulder + right_elbow) does the pat/tap; the left shoulder greets (MIN → CENTER) at start-up.</Text>
             <Text style={g.li}>• Speaker + microphone (already on the robot) for the conversation.</Text>
 
             <Text style={g.h}>Software requirements</Text>

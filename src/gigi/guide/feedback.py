@@ -5,8 +5,15 @@ calibrated right arm (``right_shoulder`` + ``right_elbow``); the left arm is
 used for the hello wave.
 
 * **pat** - a few gentle taps when the person reaches the destination.
-* **tap** - quick, firmer taps for an alert or emergency. The session pairs an
-  emergency tap with the spoken warning "Stop! Stop! Stop!".
+* **tap** - alert / emergency: the RIGHT shoulder goes to its calibrated MIN
+  position and comes back to CENTER (calibration screen: right shoulder
+  85 / 476 / 565 = min / center / max). The session pairs it with the spoken
+  warning "Stop! Stop! Stop!".
+* **hello** - greeting: the LEFT shoulder goes to its MIN and back to CENTER
+  (left shoulder 120 / 375 / 560).
+
+Positions are normalized joint units: -1 = the joint's saved MIN, 0 = CENTER,
++1 = MAX, so the robot's own calibration values are always used.
 
 If the motors are uncalibrated (or on a laptop), the movement is logged only,
 so the voice warnings still work.
@@ -24,8 +31,26 @@ logger = logging.getLogger("gigi.guide.feedback")
 # kind -> (lift, swing, taps, seconds per half-tap)
 GESTURES: dict[str, tuple[float, float, int, float]] = {
     "pat": (0.45, 0.35, 3, 0.25),   # gentle, arrival
-    "tap": (0.55, 0.50, 3, 0.15),   # firm and quick, alerts / emergencies
+    "tap": (0.55, 0.50, 3, 0.15),   # alerts / emergencies (min -> center, see MIN_CENTER_GESTURES)
+    "hello": (0.0, 0.0, 1, 0.0),    # greeting (left shoulder min -> center)
 }
+
+# kind -> (joint, seconds to reach MIN, seconds held at MIN, seconds back to CENTER)
+MIN_CENTER_GESTURES: dict[str, tuple[str, float, float, float]] = {
+    "tap": ("right_shoulder", 0.6, 0.3, 0.6),
+    "hello": ("left_shoulder", 0.9, 0.5, 0.9),
+}
+
+
+def min_center_sequence(joint: str, to_min: float = 0.6, hold: float = 0.3,
+                        back: float = 0.6) -> list[dict[str, Any]]:
+    """CENTER -> calibrated MIN -> CENTER for one joint (normalized: -1 = MIN, 0 = CENTER)."""
+    return [
+        {"time": 0.0, "motors": {joint: 0.0}},
+        {"time": to_min, "motors": {joint: -1.0}},
+        {"time": to_min + hold, "motors": {joint: -1.0}},
+        {"time": to_min + hold + back, "motors": {joint: 0.0}},
+    ]
 
 
 def pat_sequence(joint: str = "right_elbow", count: int = 3, lift_joint: str | None = "right_shoulder",
@@ -86,7 +111,11 @@ class HandFeedback:
             if not self.available:
                 logger.info("[Hand:sim] %s (%s x%d)", kind, self.joint, self.count)
                 return True
-            seq = pat_sequence(self.joint, self.count, self.lift_joint, kind)
+            if kind in MIN_CENTER_GESTURES:
+                joint, to_min, hold, back = MIN_CENTER_GESTURES[kind]
+                seq = min_center_sequence(joint, to_min, hold, back)
+            else:
+                seq = pat_sequence(self.joint, self.count, self.lift_joint, kind)
 
             def _run() -> None:
                 try:
@@ -115,9 +144,17 @@ class HandFeedback:
     def tap(self, wait: bool = False) -> bool:
         return self.gesture("tap", wait)
 
+    def hello(self, wait: bool = False) -> bool:
+        return self.gesture("hello", wait)
+
     def wait(self, timeout: float = 5.0) -> None:
         if self._thread is not None:
             self._thread.join(timeout)
+
+
+def greeting_wave(movement: Any, wait: bool = False) -> bool:
+    """Greeting: left shoulder to its MIN and back to CENTER, then the servos relax."""
+    return HandFeedback(movement, "left_shoulder").gesture("hello", wait)
 
 
 # Backwards-compatible name used by earlier code/tests.
@@ -164,7 +201,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_guide_config()
     from gigi.expression.movement import Movement
 
-    HandFeedback(Movement(), cfg.pat_motor, cfg.pat_count).gesture(args.what, wait=True)
+    # auto_home=False: only the tested joint moves (no homing of every servo).
+    HandFeedback(Movement(auto_home=False), cfg.pat_motor, cfg.pat_count).gesture(args.what, wait=True)
     return 0
 
 
