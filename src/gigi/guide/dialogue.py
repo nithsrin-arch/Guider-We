@@ -159,7 +159,25 @@ def parse_intent(text: str) -> Intent:
     for name in ("quit", "stop", "resume", "repeat", "thanks", "greet"):
         if _has(t, _WORDS[name]):
             return Intent(name, text=text)
+    # Misheard requests ("takement to the door", "tick me to door"): a known
+    # place in the sentence is taken as "take me there".
+    place = find_place(t)
+    if place and not _has(t, ["don't", "do not", "not to", "away from"]):
+        return Intent("navigate", target=place, text=text)
     return Intent("chat", text=text)
+
+
+def find_place(text: str) -> str | None:
+    """The longest known destination named anywhere in ``text`` (or None)."""
+    from gigi.guide.navigator import SYNONYMS
+
+    t = _clean(text)
+    for name in sorted(SYNONYMS, key=len, reverse=True):
+        if name in ("sign",):
+            continue
+        if re.search(rf"\b{re.escape(name)}s?\b", t):
+            return name
+    return None
 
 
 def _side(offset: float, mirror: bool = False) -> str:

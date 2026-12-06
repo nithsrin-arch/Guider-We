@@ -41,7 +41,9 @@ import logging
 import queue
 import select
 import sys
+import os
 import threading
+from pathlib import Path
 import time
 from typing import Any, Callable, Sequence
 
@@ -55,6 +57,94 @@ from gigi.guide.dialogue import (ROBOT_NAME, TURN_PROMPT, YES_NO_PROMPT, GuideDi
 TURN_HOLD_SECONDS = 20.0
 
 _temp_cache: list[float] = [0.0, -1.0]   # [time read, value]
+
+
+def limit_power(cpus: str | None = None, threads: int = 2) -> set[int] | None:
+    """Keep Guide Mode's peak power low so the robot does not brown out.
+
+    * Few threads for every math library (ONNX, OpenMP, BLAS, CTranslate2).
+    * On the Orange Pi's 8-core RK3588 the process (and everything it starts)
+      runs on the 4 low-power A55 cores plus 2 of the 4 fast A76 cores, so
+      the power-hungry big cores can never all run flat out at once.
+      ``GUIDER_CPUS=all`` turns this off, ``GUIDER_CPUS=0-3`` is the most frugal.
+    """
+    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "CT2_INTRA_THREADS",
+                "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(var, str(threads))
+    spec = (cpus if cpus is not None else os.environ.get("GUIDER_CPUS", "")).strip().lower()
+    if spec == "all" or not hasattr(os, "sched_setaffinity"):
+        return None
+    total = os.cpu_count() or 0
+    if spec:
+        chosen: set[int] = set()
+        for part in spec.split(","):
+            if "-" in part:
+                a, b = part.split("-", 1)
+                chosen.update(range(int(a), int(b) + 1))
+            elif part.strip():
+                chosen.add(int(part))
+    elif total == 8:
+        chosen = {0, 1, 2, 3, 4, 5}
+    else:
+        return None
+    chosen = {c for c in chosen if 0 <= c < max(total, 1)}
+    if not chosen:
+        return None
+    try:
+        os.sched_setaffinity(0, chosen)
+        logger.info("Low power: Guide Mode runs on CPU cores %s", sorted(chosen))
+        return chosen
+    except OSError as exc:
+        logger.warning("Could not limit CPU cores: %s", exc)
+        return None
+
+
+class PowerLog:
+    """Writes CPU temperature and load to ``Logs/guide_power.log`` every 10 s.
+
+    Each line is flushed to disk, so after a sudden power-off the last lines
+    show whether the robot was hot or busy just before it died.
+    """
+
+    def __init__(self, path: str | None = None, interval: float = 10.0) -> None:
+        if path is None:
+            root = Path(__file__).resolve().parents[3]
+            path = str(root / "Logs" / "guide_power.log")
+        self.path = path
+        self.interval = interval
+        self._stop = threading.Event()
+
+    def line(self) -> str:
+        try:
+            load = " ".join(f"{x:.2f}" for x in os.getloadavg())
+        except OSError:
+            load = "?"
+        _temp_cache[0] = 0.0
+        temp = cpu_temperature()
+        return (f"{time.strftime('%Y-%m-%d %H:%M:%S')} temp={temp if temp is not None else '?'}C "
+                f"load={load}")
+
+    def write(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(self.path, "a") as fh:
+                fh.write(self.line() + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError:
+            pass
+
+    def start(self) -> "PowerLog":
+        def _loop() -> None:
+            while not self._stop.is_set():
+                self.write()
+                self._stop.wait(self.interval)
+
+        threading.Thread(target=_loop, name="guide-power-log", daemon=True).start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
 
 
 def cpu_temperature() -> float | None:
@@ -1253,6 +1343,9 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     cfg = cold_start_config() if cold_start_enabled() else load_guide_config()
+    if not args.sim:
+        limit_power()
+        PowerLog().start()
     if args.sim:
         io: GuideIO = SimIO(camera=args.camera, video=args.video, text_input=args.text, script=args.say)
     else:

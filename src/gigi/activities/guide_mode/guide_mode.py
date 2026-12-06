@@ -33,7 +33,12 @@ class GuideModeActivity(BaseActivity):
         super().start()
         from gigi.guide.config import cold_start_config, cold_start_enabled, load_guide_config
         from gigi.guide.events import ControlQueue
-        from gigi.guide.session import GigiRobotIO, GuideSession
+        from gigi.guide.session import GigiRobotIO, GuideSession, PowerLog, limit_power
+
+        # Low peak power (fewer threads, low-power CPU cores) so the robot does not
+        # switch off, and a temperature/load log that survives a power cut.
+        limit_power()
+        PowerLog().start()
 
         # Cold start: every run begins from the default parameters.
         cfg = cold_start_config() if cold_start_enabled() else load_guide_config()
