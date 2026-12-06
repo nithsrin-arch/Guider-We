@@ -652,7 +652,8 @@ class Hearing:
                 from faster_whisper import WhisperModel
                 from gigi.perception.whisper_helper import WhisperAudioProcessor
                 self.use_rknn = False
-                self.model = WhisperModel("base", device="cpu", compute_type="int8")
+                self.model = WhisperModel("base", device="cpu", compute_type="int8",
+                                          cpu_threads=int(os.environ.get("CT2_INTRA_THREADS", "0") or 0))
 
                 self.audio_processor = WhisperAudioProcessor(
                     native_sample_rate=INPUT_SAMPLE_RATE,

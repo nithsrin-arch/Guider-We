@@ -570,3 +570,18 @@ If the robot still switches off, check the power supply (the Orange Pi 5 Pro
 needs a 5 V / 4 A+ USB-C supply; the servos should have their own supply) –
 a servo pushing against its end stop also draws a lot of current, so make
 sure the calibrated MIN/MAX are not past the arm's mechanical limits.
+
+## Before a demo: power
+
+Guide Mode now limits its own peak power:
+
+* It runs on the 4 low-power cores + 2 of the 4 fast cores of the RK3588
+  (`GUIDER_CPUS=all` turns this off; `GUIDER_CPUS=0-3` is the most frugal),
+  and every math library uses at most 2 threads.
+* `Logs/guide_power.log` gets the CPU temperature and load every 10 s, written
+  straight to disk. After a sudden power-off, look at its last lines:
+  - temperature above ~85 °C → overheating: add a fan / heatsink;
+  - normal temperature and load → the power supply dropped out.
+
+Misheard requests such as "takement to the door" are now understood: any
+known place in the sentence means "take me there".

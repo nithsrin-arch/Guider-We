@@ -1109,6 +1109,50 @@ class TestGapsAndLowCompute(unittest.TestCase):
         session.shutdown()
 
 
+class TestDemoFixes(unittest.TestCase):
+    """Misheard 'take me to the door' and Guide Mode power limits."""
+
+    def test_misheard_take_me_to_the_door(self):
+        for text in ("takement to the door", "tick me to the door", "the door please", "door"):
+            intent = parse_intent(text)
+            self.assertEqual((intent.name, intent.target), ("navigate", "door"), text)
+        self.assertEqual(parse_intent("help").name, "help")
+        self.assertEqual(parse_intent("stop").name, "stop")
+        self.assertEqual(parse_intent("how are you").name, "chat")
+
+    def test_limit_power_threads_and_cores(self):
+        from gigi.guide.session import limit_power
+        if not hasattr(os, "sched_getaffinity"):
+            self.skipTest("no CPU affinity on this OS")
+        before = os.sched_getaffinity(0)
+        saved = {k: os.environ.get(k) for k in ("OMP_NUM_THREADS",)}
+        try:
+            os.environ.pop("OMP_NUM_THREADS", None)
+            one = min(before)
+            self.assertEqual(limit_power(str(one)), {one})
+            self.assertEqual(os.sched_getaffinity(0), {one})
+            self.assertEqual(os.environ["OMP_NUM_THREADS"], "2")
+            self.assertIsNone(limit_power("all"))
+        finally:
+            os.sched_setaffinity(0, before)
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_power_log_survives_on_disk(self):
+        from gigi.guide.session import PowerLog
+        path = os.path.join(tempfile.mkdtemp(), "Logs", "guide_power.log")
+        PowerLog(path).write()
+        with open(path) as fh:
+            line = fh.read()
+        self.assertIn("temp=", line)
+        self.assertIn("load=", line)
+        src = (PROJECT_ROOT / "src/gigi/activities/guide_mode/guide_mode.py").read_text()
+        self.assertIn("limit_power()", src)
+
+
 class TestMinCenterGestures(unittest.TestCase):
     """Alert tap: right shoulder MIN -> CENTER. Greeting: left shoulder MIN -> CENTER."""
 
