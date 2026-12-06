@@ -10,7 +10,7 @@ robot and the person. **No extra motors** are used.
 | **Pat on arrival** | When the target is centred and close for a few frames, the **right arm** gives a gentle pat and the robot says *"You have reached the door!"*. |
 | **Alerts** | Stop sign, traffic light, bicycle, dog, obstacle → quick **right-hand taps** + a spoken warning. |
 | **Emergencies** | Vehicle or stairs right in the path, or the person says *"help"* → right-hand taps (start immediately, even while talking) + **"Stop! Stop! Stop!"** through the speaker. |
-| **Decision phase** | At a stop sign, traffic light, crosswalk or stairs the robot asks *"Do you want to continue? Please say yes, or no."* (answer through the AirPods, or YES/NO in the app). **Yes** → continue carefully. **No** → *"Do you want to turn right, or turn left?"*; the person says *"turn right"* / *"turn left"* and the robot guides that way (obstacles are passed on that side for 20 s). No direction heard → it waits. |
+| **Decision phase** | At a stop sign, traffic light or crosswalk the robot asks *"Do you want to continue? Please say yes, or no."* (answer through the AirPods, or YES/NO in the app). **Yes** → continue carefully. **No** → *"Do you want to turn right, or turn left?"*; the person says *"turn right"* / *"turn left"* and the robot guides that way (obstacles are passed on that side for 20 s). No direction heard → it waits. |
 | **Vision** | The **original gigi model** first (`yolo11n.onnx`, COCO: stop sign, traffic light, vehicles, people, chairs …). The new indoor + outdoor model (`guide_vision.onnx`: door, stairs, street light …) is loaded **only** when the original is missing or cannot see the requested destination. One model at a time. |
 | **Speech-to-text** | The **main gigi repo's recogniser, unchanged**: SenseVoice on the NPU if `sense-voice-encoder.rknn` is on the robot, otherwise faster-whisper on the CPU. |
 | **Low power** | Detection 3×/s while guiding, 1×/s otherwise, on 2 CPU threads, skipped when the camera view has not changed. |
@@ -537,3 +537,36 @@ If you recalibrate, the gestures follow the new MIN/CENTER automatically.
   for even more), and uses a more sensitive voice detector while listening
   through the AirPods. Loud speech is turned down so it does not distort, and
   near-silence is not boosted, so background hiss is not taken as speech.
+
+## Couch and stairs: walk through the gap
+
+For a **couch** or **stairs** in front of you the robot does not ask a
+question or wait for an answer. It looks for a free gap next to it (not
+blocked by the couch/stairs or by other things the camera sees, e.g. a
+person or a chair) that is wide enough to walk through:
+
+* gap found – "There is a couch ahead, about 4 steps away. There is a gap a
+  little to your right. Walk through the gap to avoid it."
+* no gap – "There are stairs ahead, about 3 steps away. There is no gap. Go
+  to your left to avoid it." (the side with more room)
+
+Very close stairs still start with "Stop! Stop! Stop!".
+
+## Low compute (robot switching off in Guide Mode)
+
+Guide Mode was using far more CPU than needed, which on the Orange Pi's power
+supply can make the robot switch off. Fixed:
+
+* The robot's camera thread re-processed the same picture ~1000 times a
+  second (one CPU core always at 100 %). It now only handles new camera
+  frames, and in Guide Mode it just hands the picture over (no face, hand or
+  motion processing – Guide Mode has its own detector).
+* Speaker voice-recognition while listening is off in Guide Mode.
+* Object detection: 2 per second while guiding, one every 2 s otherwise; if
+  the CPU is hotter than 70 °C it halves that, above 80 °C one every 3 s.
+* The face eyes are drawn 10 times a second instead of 20.
+
+If the robot still switches off, check the power supply (the Orange Pi 5 Pro
+needs a 5 V / 4 A+ USB-C supply; the servos should have their own supply) –
+a servo pushing against its end stop also draws a lot of current, so make
+sure the calibrated MIN/MAX are not past the arm's mechanical limits.

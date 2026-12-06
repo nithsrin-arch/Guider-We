@@ -1142,6 +1142,8 @@ class Character:
         """
         if not self.voice_encoder or not self.speaker_db:
             return
+        if getattr(self, "disable_speaker_recognition", False):
+            return                       # Guide Mode: not needed, saves CPU
 
         import numpy as np
         from resemblyzer import preprocess_wav

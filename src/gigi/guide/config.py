@@ -85,8 +85,10 @@ class GuideConfig:
     camera_port: int | None = None
 
     # --- Low power (Orange Pi on battery) ---------------------------------
-    fps: float = 3.0                     # detections per second while guiding
-    idle_fps: float = 1.0                # ... while talking / paused / waiting
+    fps: float = 2.0                     # detections per second while guiding
+    idle_fps: float = 0.5                # ... while talking / paused / waiting
+    hot_celsius: float = 70.0            # CPU hotter than this: detect at half speed
+    very_hot_celsius: float = 80.0       # ... hotter than this: one detection every 3 s
     model_threads: int = 2               # CPU threads for the detector (fewer = less current)
     skip_static_frames: bool = True      # no inference when the camera view has not changed
     static_threshold: float = 4.0        # mean pixel change (0-255) below which a frame is "unchanged"

@@ -514,16 +514,28 @@ class Vision:
         Returns:
             None.
         """
+        last_seq = -1
         while not self.stop_event.is_set():
+            # Only work on a NEW camera frame. (This loop used to re-process the
+            # same frame ~1000 times a second, keeping a CPU core at 100 %.)
             with self.frame_lock:
-                frame = self.raw_frame.copy() if self.raw_frame is not None else None
-
-            if frame is not None:
-                processed_frame, _ = self._process_frame(frame)
+                seq = self._frame_seq
+                fresh = self.raw_frame is not None and seq != last_seq
+                frame = self.raw_frame.copy() if fresh else None
+            if frame is None:
+                time.sleep(0.02)
+                continue
+            last_seq = seq
+            if getattr(self, "passthrough", False):
+                # Guide mode: it runs its own detector, so no face/hand/motion work here.
                 with self.frame_lock:
-                    self.latest_frame = processed_frame
-
-            time.sleep(0.001)
+                    self.latest_frame = frame
+                time.sleep(0.05)
+                continue
+            processed_frame, _ = self._process_frame(frame)
+            with self.frame_lock:
+                self.latest_frame = processed_frame
+            time.sleep(0.005)
 
     # --- Display management ---------------------------------------------------
 
