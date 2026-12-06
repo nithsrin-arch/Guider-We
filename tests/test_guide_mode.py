@@ -1050,6 +1050,65 @@ class TestDecisionAndMic(unittest.TestCase):
         self.assertEqual(R.hearing.silence_duration, 3.5)
 
 
+class TestGapsAndLowCompute(unittest.TestCase):
+    """Couch / stairs: walk through a visible gap, else go left or right. No question asked."""
+
+    def test_couch_with_gap_on_the_right(self):
+        hz = HazardAssessor().assess([det("couch", 0.3, 0.6, 0.5, 0.3)])
+        self.assertIsNotNone(hz)
+        self.assertIsNone(hz.decision)
+        self.assertIn("There is a gap", hz.message)
+        self.assertIn("right", hz.message)
+        self.assertEqual(hz.move, "right")
+
+    def test_stairs_without_gap_says_left_or_right(self):
+        hz = HazardAssessor().assess([det("stairs", 0.5, 0.6, 0.95, 0.3)])
+        self.assertIsNotNone(hz)
+        self.assertIsNone(hz.decision)                       # no waiting for an answer
+        self.assertIn("There is no gap. Go to your", hz.message)
+        self.assertIn(hz.move, ("left", "right"))
+
+    def test_gap_blocked_by_a_person(self):
+        a = HazardAssessor()
+        free = a.find_gap(det("couch", 0.25, 0.6, 0.5, 0.3))
+        self.assertGreater(free, 0.2)
+        blocked = a.find_gap(det("couch", 0.25, 0.6, 0.5, 0.3), [det("person", 0.75, 0.5, 0.5, 0.8)])
+        self.assertIsNone(blocked)
+
+    def test_stairs_in_session_do_not_start_a_decision(self):
+        frames = [[det("stairs", 0.3, 0.6, 0.4, 0.2)]]
+        session, sio = make_session(frames, replies=[])
+        session.start(target="door")
+        TestSessionFlow.run_ticks(None, session, 1)
+        self.assertEqual(session.state, "guiding")
+        self.assertTrue(any("Walk through the gap" in s for s in sio.spoken))
+        session.shutdown()
+
+    def test_low_compute_defaults(self):
+        cfg = GuideConfig()
+        self.assertLessEqual(cfg.fps, 2.0)
+        self.assertLessEqual(cfg.idle_fps, 0.5)
+        vision = (PROJECT_ROOT / "src/gigi/perception/vision.py").read_text()
+        self.assertIn('getattr(self, "passthrough", False)', vision)
+        self.assertNotIn("time.sleep(0.001)", vision)
+
+    def test_hot_cpu_slows_detection(self):
+        import gigi.guide.session as gs
+        session, _ = make_session([[]])
+        session.state = "guiding"
+        saved = gs.cpu_temperature
+        try:
+            gs.cpu_temperature = lambda: 50.0
+            normal = session._period()
+            gs.cpu_temperature = lambda: 75.0
+            self.assertAlmostEqual(session._period(), normal * 2)
+            gs.cpu_temperature = lambda: 85.0
+            self.assertGreaterEqual(session._period(), 3.0)
+        finally:
+            gs.cpu_temperature = saved
+        session.shutdown()
+
+
 class TestMinCenterGestures(unittest.TestCase):
     """Alert tap: right shoulder MIN -> CENTER. Greeting: left shoulder MIN -> CENTER."""
 

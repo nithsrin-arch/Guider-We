@@ -360,6 +360,7 @@ class HazardRule:
     in_path_only: bool = False         # only when |offset| < 0.5
     tap: bool = True                   # also tap the person with the right hand (False = voice only)
     avoid: bool = False                # in the way: say how many steps away and which side to step to
+    gap: bool = False                  # couch / stairs: walk through a visible gap, else go left or right
 
 
 HAZARD_RULES: list[HazardRule] = [
@@ -372,13 +373,14 @@ HAZARD_RULES: list[HazardRule] = [
     HazardRule(("car", "bus", "truck", "motorcycle", "train"), 0.035, 0.12,
                "Vehicle {side}. Be careful."),
     HazardRule(("bicycle",), 0.04, 0.15, "Bicycle {side}."),
-    HazardRule(("stairs",), 0.05, 0.18, "Stairs ahead. Slow down.",
-               decision="There are stairs ahead. Do you want to use the stairs? Please say yes, or no."),
+    # Couch and stairs: no question - say where the free gap is, or which way to go round.
+    HazardRule(("stairs",), 0.05, 0.18, "There are stairs ahead", gap=True),
+    HazardRule(("couch",), 0.05, 0.30, "There is a couch ahead", gap=True, tap=False),
     HazardRule(("curb",), 0.05, 0.2, "Curb ahead. Step carefully.", in_path_only=True),
     HazardRule(("construction cone", "wet floor sign", "pole", "street light", "parking meter",
                 "fire hydrant", "trash can", "suitcase"), 0.04, 0.25,
                "There is a {label} in front of you", in_path_only=True, avoid=True),
-    HazardRule(("chair", "bench", "couch", "dining table", "potted plant"), 0.06, 0.30,
+    HazardRule(("chair", "bench", "dining table", "potted plant"), 0.06, 0.30,
                "There is a {label} in front of you", in_path_only=True, avoid=True, tap=False),
     HazardRule(("dog",), 0.04, None, "There is a dog {side}."),
     # Voice only: someone standing close to the camera must not run a motor.
@@ -387,6 +389,13 @@ HAZARD_RULES: list[HazardRule] = [
 ]
 
 _THEM = {"person": "them"}
+
+# A gap must be at least this fraction of the camera's width to walk through.
+GAP_MIN_WIDTH = 0.22
+# What blocks a gap (besides the couch / stairs themselves).
+GAP_BLOCKERS = {"person", "chair", "bench", "couch", "dining table", "table", "potted plant", "bed",
+                "suitcase", "trash can", "pole", "construction cone", "stairs", "dog", "bicycle", "tv",
+                "refrigerator", "toilet", "wet floor sign"}
 
 
 @dataclass
@@ -446,7 +455,44 @@ class HazardAssessor:
             return prefer           # both sides free: go the way the destination is
         return "left" if left_space > right_space else "right"
 
-    def rate(self, det: Detection, ignore_labels: Iterable[str] = (), prefer_side: str = "") -> HazardEvent | None:
+    def find_gap(self, det: Detection, others: Sequence[Detection] = (),
+                 min_width: float = GAP_MIN_WIDTH) -> float | None:
+        """Centre (-1 left .. +1 right, from the person's view) of the widest free
+        gap beside ``det`` that is wide enough to walk through, or None.
+
+        "Free" = not covered by ``det`` or any other obstacle the camera sees.
+        """
+        fw = max(1, det.frame_size[0])
+        spans = []
+        for d in [det, *others]:
+            if d is not det and d.label not in GAP_BLOCKERS:
+                continue
+            x, _, w, _ = d.box
+            spans.append((max(0.0, x / fw), min(1.0, (x + w) / fw)))
+        spans.sort()
+        gaps, edge = [], 0.0
+        for a, b in spans:
+            if a > edge:
+                gaps.append((edge, a))
+            edge = max(edge, b)
+        if edge < 1.0:
+            gaps.append((edge, 1.0))
+        gaps = [g for g in gaps if g[1] - g[0] >= min_width]
+        if not gaps:
+            return None
+        a, b = max(gaps, key=lambda g: g[1] - g[0])
+        centre = (a + b) - 1.0                      # 0..1 -> -1..+1
+        return -centre if self.mirror else centre
+
+    @staticmethod
+    def gap_direction(centre: float) -> str:
+        if abs(centre) < 0.2:
+            return "straight ahead"
+        side = "right" if centre > 0 else "left"
+        return f"a little to your {side}" if abs(centre) < 0.5 else f"on your {side}"
+
+    def rate(self, det: Detection, ignore_labels: Iterable[str] = (), prefer_side: str = "",
+             others: Sequence[Detection] = ()) -> HazardEvent | None:
         if det.label in set(ignore_labels):
             return None
         for rule in self.rules:
@@ -474,6 +520,16 @@ class HazardAssessor:
                     msg = f"{msg}, about {steps_text(steps)} away. Move a little to your {move} to avoid {it}."
                 else:
                     msg = f"{msg}. Move a little to your {move} to avoid {it}."
+            if rule.gap:
+                where = f", about {steps_text(steps)} away" if steps is not None else ""
+                centre = self.find_gap(det, others)
+                if centre is not None:
+                    gap_dir = self.gap_direction(centre)
+                    move = "" if gap_dir == "straight ahead" else ("right" if centre > 0 else "left")
+                    msg = f"{msg}{where}. There is a gap {gap_dir}. Walk through the gap to avoid it."
+                else:
+                    move = self.avoid_side(det, prefer_side)
+                    msg = f"{msg}{where}. There is no gap. Go to your {move} to avoid it."
             if severity == "emergency":
                 msg = f"{STOP_WARNING} {msg}"
             return HazardEvent(det.label, severity, msg, rule.decision, side, det.area_ratio, tap=rule.tap,
@@ -494,7 +550,8 @@ class HazardAssessor:
         ``cooldown`` seconds unless its severity escalated.
         """
         now = time.time() if now is None else now
-        events = [ev for ev in (self.rate(d, ignore_labels, prefer_side) for d in detections) if ev is not None]
+        events = [ev for ev in (self.rate(d, ignore_labels, prefer_side, others=[o for o in detections if o is not d])
+                                for d in detections) if ev is not None]
         # Most severe / closest first; a hazard still in its cooldown must not
         # hide a different, new one in the same frame.
         events.sort(key=lambda ev: (SEVERITY_RANK[ev.severity], ev.area), reverse=True)

@@ -52,7 +52,31 @@ from gigi.guide.detector import Detection, GuideDetector, draw_detections
 from gigi.guide.dialogue import (ROBOT_NAME, TURN_PROMPT, YES_NO_PROMPT, GuideDialogue, Intent, describe_scene,
                                  parse_decision, parse_intent, parse_turn)
 
-TURN_HOLD_SECONDS = 20.0   # how long the chosen side is preferred when passing obstacles
+TURN_HOLD_SECONDS = 20.0
+
+_temp_cache: list[float] = [0.0, -1.0]   # [time read, value]
+
+
+def cpu_temperature() -> float | None:
+    """Hottest thermal zone in °C (read at most every 5 s), or None if unknown."""
+    now = time.time()
+    if now - _temp_cache[0] < 5.0:
+        return _temp_cache[1] if _temp_cache[1] >= 0 else None
+    _temp_cache[0] = now
+    best = -1.0
+    try:
+        import glob
+
+        for path in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+            try:
+                with open(path) as fh:
+                    best = max(best, int(fh.read().strip()) / 1000.0)
+            except (OSError, ValueError):
+                continue
+    except Exception:
+        pass
+    _temp_cache[1] = best
+    return best if best >= 0 else None   # how long the chosen side is preferred when passing obstacles
 from gigi.guide.events import ControlQueue, EventReporter
 from gigi.guide.feedback import FeedbackController
 from gigi.guide.persona import (PERSONA_QUESTION, STARTUP_GREETING, load_persona, parse_persona,  # noqa: F401
@@ -257,6 +281,8 @@ class GigiRobotIO(GuideIO):
                     self._own_eyes = True
                 except Exception as exc:
                     logger.warning("Binocular eyes not available: %s", exc)
+        if self.eyes is not None and hasattr(self.eyes, "fps"):
+            self.eyes.fps = min(float(self.eyes.fps), 10.0)   # low compute: 10 face frames a second
         self.hearing_available = bool(getattr(robot, "hearing", None))
         self.continuous = True
         self.end_of_speech = 1.0
@@ -264,6 +290,11 @@ class GigiRobotIO(GuideIO):
         self.movement = getattr(robot, "movement", None)
         self._own_vision = False
         vision = getattr(robot, "vision", None)
+        # Low compute: the robot's own camera pipeline only hands frames over
+        # (guide mode has its own detector) and voice-ID of speakers is off.
+        robot.disable_speaker_recognition = True
+        if vision is not None:
+            vision.passthrough = True
         if vision is not None and hasattr(vision, "set_processing_flags"):
             # Guide mode only needs camera frames. Face recognition / emotion
             # analysis are heavy (they start as soon as a face is close to the
@@ -601,6 +632,12 @@ class GuideSession:
     def _period(self) -> float:
         """Seconds between detections: fast while guiding, slow otherwise (power)."""
         fps = self.cfg.fps if self.state == "guiding" else getattr(self.cfg, "idle_fps", self.cfg.fps)
+        temp = cpu_temperature()
+        if temp is not None:
+            if temp >= getattr(self.cfg, "very_hot_celsius", 80.0):
+                fps = min(fps, 1 / 3)
+            elif temp >= getattr(self.cfg, "hot_celsius", 70.0):
+                fps = fps / 2
         return 1.0 / max(0.2, float(fps))
 
     def _frame_unchanged(self, frame: np.ndarray, now: float) -> bool:
