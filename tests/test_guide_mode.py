@@ -969,6 +969,87 @@ class TestPersona(unittest.TestCase):
         self.assertIn('activity_name = f"{activity_name} M"', src)   # male recordings cached apart
 
 
+class TestDecisionAndMic(unittest.TestCase):
+    """Decision: yes/no through the AirPods; after "no" ask turn right / turn left. Faster, more sensitive mic."""
+
+    def test_parse_turn(self):
+        from gigi.guide.dialogue import parse_turn
+        self.assertEqual(parse_turn("turn left"), "left")
+        self.assertEqual(parse_turn("Turn right please"), "right")
+        self.assertEqual(parse_turn("lift"), "left")
+        self.assertIsNone(parse_turn("not right now"))
+        self.assertIsNone(parse_turn("yes"))
+
+    def decide(self, replies):
+        frames = [[det("traffic light", 0.2, 0.2, 0.08, 0.1)]]
+        session, sio = make_session(frames, replies=replies)
+        session.start(target="door")
+        TestSessionFlow.run_ticks(None, session, 1)
+        return session, sio
+
+    def test_question_asks_yes_or_no(self):
+        session, sio = self.decide(["yes"])
+        self.assertTrue(any("Please say yes, or no." in s for s in sio.spoken))
+        self.assertEqual(session.state, "guiding")
+        session.shutdown()
+
+    def test_no_then_turn_left(self):
+        session, sio = self.decide(["no", "turn left"])
+        self.assertTrue(any("turn right, or turn left" in s for s in sio.spoken))
+        self.assertTrue(any(s.startswith("Okay. Turn left now") for s in sio.spoken))
+        self.assertEqual(session.state, "guiding")
+        self.assertEqual(session._target_side(), "left")   # obstacles are passed on the chosen side
+        session.shutdown()
+
+    def test_turn_right_as_the_answer(self):
+        session, sio = self.decide(["turn right"])
+        self.assertTrue(any(s.startswith("Okay. Turn right now") for s in sio.spoken))
+        session.shutdown()
+
+    def test_no_and_no_direction_waits(self):
+        session, sio = self.decide(["no"])
+        self.assertEqual(session.state, "paused")
+        session.shutdown()
+
+    def test_mic_boost_amplifies_soft_speech_without_clipping_loud(self):
+        from gigi.hardware.headset import MicBoost
+        b = MicBoost(max_gain=6)
+        t = np.arange(4800) / 48000.0
+        soft = (800 * np.sin(2 * np.pi * 200 * t)).astype(np.int16)
+        for _ in range(5):
+            out = b.process(soft)
+        self.assertGreater(np.max(np.abs(out)), 3000)        # soft voice made louder
+        loud = (20000 * np.sin(2 * np.pi * 200 * t)).astype(np.int16)
+        out = b.process(loud)
+        self.assertLessEqual(np.max(np.abs(out.astype(np.int32))), 32767)
+        self.assertLessEqual(np.max(np.abs(out)), 20000)     # loud voice not boosted
+        quiet = np.full(4800, 10, dtype=np.int16)
+        b2 = MicBoost(max_gain=6)
+        self.assertLessEqual(np.max(np.abs(b2.process(quiet))), 20)   # hiss not blown up
+
+    def test_listening_ends_soon_after_the_person_stops(self):
+        from gigi.guide.session import GigiRobotIO
+        self.assertLessEqual(GuideConfig().end_of_speech, 1.5)
+        seen = {}
+
+        class H:
+            silence_duration = 3.5
+            texts = []
+
+        class R:
+            hearing = H()
+
+            def listen_backchannel(self, timeout, show_camera_feed=False):
+                seen["silence"] = self.hearing.silence_duration
+                self.hearing.texts.append("take me to the door")
+
+        io = GigiRobotIO.__new__(GigiRobotIO)
+        io.robot, io.continuous, io.continuous_now, io.end_of_speech = R(), True, True, 1.0
+        self.assertEqual(io.listen(18.0), "take me to the door")
+        self.assertEqual(seen["silence"], 1.0)               # not 18 s any more
+        self.assertEqual(R.hearing.silence_duration, 3.5)
+
+
 class TestMinCenterGestures(unittest.TestCase):
     """Alert tap: right shoulder MIN -> CENTER. Greeting: left shoulder MIN -> CENTER."""
 

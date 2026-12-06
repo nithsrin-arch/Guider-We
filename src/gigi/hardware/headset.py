@@ -783,6 +783,49 @@ def input_device(st: dict[str, Any]) -> str:
     return f"plug:'bluealsa:DEV={st['mac']},PROFILE=sco'"
 
 
+class MicBoost:
+    """Automatic gain for the AirPods microphone (makes it more sensitive).
+
+    The AirPods' call microphone is quiet (8/16 kHz, low level), so soft
+    speech was often missed by the voice detector. Each block is amplified
+    up to ``max_gain`` times (``GUIDER_MIC_GAIN``, default 6) so the loudest
+    recent sound reaches ``target_peak``; loud speech is turned down at once
+    so it does not clip. Near-silent blocks (below ``gate``) are only lightly
+    amplified so background hiss is not turned into "speech".
+    """
+
+    def __init__(self, max_gain: float | None = None, target_peak: float = 14000.0,
+                 gate: float = 60.0) -> None:
+        if max_gain is None:
+            try:
+                max_gain = float(os.environ.get("GUIDER_MIC_GAIN", "6"))
+            except ValueError:
+                max_gain = 6.0
+        self.max_gain = max(1.0, float(max_gain))
+        self.target_peak = float(target_peak)
+        self.gate = float(gate)
+        self.level = self.target_peak / self.max_gain    # start sensitive
+        self.gain = self.max_gain
+
+    def process(self, block: Any) -> Any:
+        import numpy as np
+
+        if self.max_gain <= 1.0 or len(block) == 0:
+            return block
+        x = block.astype(np.float32)
+        peak = float(np.max(np.abs(x)))
+        rms = float(np.sqrt(np.mean(x * x)))
+        # Follow loud sounds at once, forget them slowly (~3 s).
+        self.level = peak if peak > self.level else 0.93 * self.level + 0.07 * peak
+        want = min(self.max_gain, self.target_peak / max(self.level, 1.0))
+        if rms < self.gate:                       # silence / hiss: don't blow it up
+            want = min(want, 2.0)
+        # Turn down immediately, turn up gently.
+        self.gain = want if want < self.gain else self.gain + 0.5 * (want - self.gain)
+        self.gain = max(1.0, self.gain)
+        return np.clip(x * self.gain, -32768, 32767).astype(np.int16)
+
+
 class HeadsetInputStream:
     """Microphone stream from the headset, shaped like ``sounddevice.InputStream``.
 
@@ -792,10 +835,12 @@ class HeadsetInputStream:
     ``callback(indata[frames, 1] int16, frames, None, None)``.
     """
 
-    def __init__(self, proc: subprocess.Popen, callback: Any, blocksize: int) -> None:
+    def __init__(self, proc: subprocess.Popen, callback: Any, blocksize: int,
+                 boost: "MicBoost | None" = None) -> None:
         self.proc = proc
         self.callback = callback
         self.blocksize = max(256, int(blocksize))
+        self.boost = boost if boost is not None else MicBoost()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
 
@@ -809,7 +854,10 @@ class HeadsetInputStream:
             if not data:
                 break
             usable = len(data) - (len(data) % 2)
-            block = np.frombuffer(data[:usable], dtype=np.int16).reshape(-1, 1)
+            block = np.frombuffer(data[:usable], dtype=np.int16)
+            if self.boost is not None:
+                block = self.boost.process(block)
+            block = block.reshape(-1, 1)
             try:
                 self.callback(block, len(block), None, None)
             except Exception:

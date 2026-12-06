@@ -457,6 +457,11 @@ export const GuideView: React.FC<GuideViewProps> = ({
               <Btn label="✔ YES / continue" color="#1F9D6B" onPress={() => onControl('decision', { answer: 'yes' })} flex />
               <Btn label="✋ NO / wait" color="#E5384F" onPress={() => onControl('decision', { answer: 'no' })} flex />
             </View>
+            <Text style={g.small}>After “no”, Guider-We asks the person to say “turn right” or “turn left” (AirPods):</Text>
+            <View style={g.row}>
+              <Btn label="⬅ Turn left" color="#3B7BE0" onPress={() => onControl('decision', { answer: 'left' })} flex />
+              <Btn label="Turn right ➡" color="#3B7BE0" onPress={() => onControl('decision', { answer: 'right' })} flex />
+            </View>
           </View>
         )}
 

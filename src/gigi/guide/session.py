@@ -49,7 +49,10 @@ import numpy as np
 
 from gigi.guide.config import GuideConfig, cold_start_config, cold_start_enabled, load_guide_config
 from gigi.guide.detector import Detection, GuideDetector, draw_detections
-from gigi.guide.dialogue import ROBOT_NAME, GuideDialogue, Intent, describe_scene, parse_decision, parse_intent
+from gigi.guide.dialogue import (ROBOT_NAME, TURN_PROMPT, YES_NO_PROMPT, GuideDialogue, Intent, describe_scene,
+                                 parse_decision, parse_intent, parse_turn)
+
+TURN_HOLD_SECONDS = 20.0   # how long the chosen side is preferred when passing obstacles
 from gigi.guide.events import ControlQueue, EventReporter
 from gigi.guide.feedback import FeedbackController
 from gigi.guide.persona import (PERSONA_QUESTION, STARTUP_GREETING, load_persona, parse_persona,  # noqa: F401
@@ -256,6 +259,7 @@ class GigiRobotIO(GuideIO):
                     logger.warning("Binocular eyes not available: %s", exc)
         self.hearing_available = bool(getattr(robot, "hearing", None))
         self.continuous = True
+        self.end_of_speech = 1.0
         self.continuous_now = True     # False for quick yes/no answers
         self.movement = getattr(robot, "movement", None)
         self._own_vision = False
@@ -315,9 +319,11 @@ class GigiRobotIO(GuideIO):
         previous_silence = getattr(hearing, "silence_duration", None)
         try:
             hearing.texts = []
-            if self.continuous and self.continuous_now and previous_silence is not None:
-                # Keep listening for the whole window (15-20 s), even across pauses.
-                hearing.silence_duration = max(float(previous_silence), float(timeout))
+            if previous_silence is not None:
+                # The window (``timeout``, 15-20 s) is how long it waits for the person to
+                # START talking. Once they have spoken, a short quiet means they finished,
+                # so the answer is handled at once (it used to wait the whole 18 s).
+                hearing.silence_duration = float(self.end_of_speech)
             self.robot.listen_backchannel(timeout=timeout, show_camera_feed=False)
             return " ".join(t for t in hearing.texts if isinstance(t, str)).strip()
         except Exception as exc:
@@ -552,6 +558,9 @@ class GuideSession:
 
     def _target_side(self) -> str:
         """Side the destination is on ("left"/"right"/""), to pass obstacles that way."""
+        choice = getattr(self, "turn_choice", None)
+        if choice and time.time() < choice[1]:
+            return choice[0]                       # the person chose "turn left/right" at a decision
         g = self.last_guidance
         if g is None or g.phase != "guiding" or g.direction in ("", "straight"):
             return ""
@@ -778,6 +787,8 @@ class GuideSession:
             answer = str(cmd.get("answer", "")).lower()
             if answer in ("yes", "no"):
                 self.pending_text.append(answer)
+            elif answer in ("left", "right"):          # app: "turn left" / "turn right"
+                self.pending_text.append(f"turn {answer}")
         elif action == "camera":  # live camera view in the app
             self.camera_enabled = bool(cmd.get("enabled", True))
             try:
@@ -951,9 +962,13 @@ class GuideSession:
         """Decision-taking phase: ask, listen, act."""
         self.pending_decision = hz
         self.set_state("decision")
-        self.say(hz.decision or "Do you want to continue?")
+        question = hz.decision or "Do you want to continue?"
+        if "yes or no" not in question.lower():
+            question += " " + YES_NO_PROMPT
+        self.say(question)
         deadline = time.time() + self.cfg.decision_timeout
         answer = None
+        turn = None
         while time.time() < deadline and not self._stop.is_set():
             self.poll_control()
             if self.state != "decision":  # app changed the state (stop/help/new target)
@@ -962,6 +977,10 @@ class GuideSession:
             text = self.hear(min(self.cfg.listen_timeout, max(1.0, deadline - time.time())))
             if not text:
                 continue
+            turn = parse_turn(text)
+            if turn:                               # "turn left" straight away = no + direction
+                answer = "no"
+                break
             intent = parse_intent(text)
             if intent.name in ("help", "quit", "navigate"):
                 self.pending_decision = None
@@ -971,17 +990,43 @@ class GuideSession:
             answer = parse_decision(text)
             if answer:
                 break
-        self.reporter.emit("decision", question=hz.decision, answer=answer or "timeout", label=hz.label)
+            self.say(YES_NO_PROMPT)                # heard something else: ask again
+        if answer == "no" and turn is None:
+            turn = self.ask_turn()
+        self.reporter.emit("decision", question=hz.decision, answer=answer or "timeout", label=hz.label,
+                           turn=turn or "")
         self.pending_decision = None
         # Don't ask about the same stop sign / crossing again right away.
         self.hazards.snooze(hz.label, 30.0)
         if answer == "yes":
             self.say("Okay, let's continue carefully.")
             self.set_state("guiding" if self.navigator else "conversation")
+        elif turn:
+            self.turn_choice = (turn, time.time() + TURN_HOLD_SECONDS)
+            self.say(f"Okay. Turn {turn} now, and walk slowly. I will keep watching.")
+            self.set_state("guiding" if self.navigator else "conversation")
         else:
             self.say(self.dialogue.decision_timeout() if answer is None
-                     else "Okay, we'll wait here. Say continue when you are ready.")
+                     else "I didn't hear left or right, so let's wait here. Say continue when you are ready.")
             self.set_state("paused")
+
+    def ask_turn(self) -> str | None:
+        """After "no": ask "turn right, or turn left?" and listen through the AirPods."""
+        for attempt in range(2):
+            self.say(TURN_PROMPT if attempt == 0 else "Please say: turn left, or turn right.")
+            deadline = time.time() + self.cfg.decision_timeout
+            while time.time() < deadline and not self._stop.is_set():
+                self.poll_control()
+                if self.state != "decision":
+                    return None
+                text = self.hear(min(self.cfg.listen_timeout, max(1.0, deadline - time.time())))
+                if not text:
+                    continue
+                turn = parse_turn(text)
+                if turn:
+                    return turn
+                break                              # heard something else: ask once more
+        return None
 
     def process_hazards(self) -> bool:
         """Speak queued hazards; returns True if a decision phase ran."""
@@ -1177,6 +1222,7 @@ def main(argv: list[str] | None = None) -> int:
         io = GigiRobotIO(eyes=cfg.eyes_enabled)
     if hasattr(io, "continuous"):
         io.continuous = bool(cfg.listen_continuous)
+        io.end_of_speech = float(cfg.end_of_speech)
     session = GuideSession(io, cfg, control=ControlQueue())
     try:
         session.run(target=args.target, max_seconds=args.seconds)

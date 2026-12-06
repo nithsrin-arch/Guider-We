@@ -791,6 +791,14 @@ class Hearing:
 
             headset_stream = _headset.open_input_stream(INPUT_SAMPLE_RATE, callback, 8192)
             if headset_stream is not None:
+                # AirPods: a more sensitive voice detector, so soft speech counts.
+                try:
+                    if webrtcvad is not None and getattr(self, "vad", None) is not None:
+                        self.vad = webrtcvad.Vad(1)
+                    if hasattr(self, "speech_threshold"):
+                        self.speech_threshold = min(self.speech_threshold, 0.06)
+                except Exception:
+                    pass
                 return headset_stream
             if _headset.airpods_only():
                 # Guider-We: the robot's own microphone is never used.
