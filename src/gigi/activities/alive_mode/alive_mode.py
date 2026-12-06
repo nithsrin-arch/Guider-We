@@ -182,22 +182,32 @@ def main() -> None:
                 "Trust me, I am there for you."
             )
         else:
-            greeting_text = "Hi, I am Guider-We, your eye. Trust me, I am there for you."
+            greeting_text = "I am Guider-We. Your eye. Trust me, I am there."
 
 
         if not args.no_greeting or args.identify:
             # Guider-We: greet by voice only - no wave, no homing, motors stay off.
             print("[Alive Mode] Greeting by voice (motors stay still)...")
-            gigi.run_character(
-                viseme_data={
-                    "text": greeting_text,
-                    "file": None,
-                }
-            )
+            if args.identify:
+                gigi.run_character(viseme_data={"text": greeting_text, "file": None})
+            else:
+                from gigi.guide.persona import speak_greeting
+
+                # "I am Guider-We." (2 s) "Your eye." (2 s) "Trust me, I am there."
+                speak_greeting(lambda text: gigi.run_character(viseme_data={"text": text, "file": None}))
         else:
             print("[Alive Mode] Resuming ambient alive mode (skipping greeting).")
         if gigi.movement:
             gigi.movement.release()
+
+        # Say "AirPods are connected." when they are connected from the website.
+        try:
+            from gigi.hardware.headset import ConnectAnnouncer
+
+            ConnectAnnouncer().start(
+                lambda text: gigi.run_character(viseme_data={"text": text, "file": None}))
+        except Exception as e:
+            print(f"[Alive Mode] AirPods announcer not available: {e}")
 
         # --- Screen-only ambient animation ---
         last_look_around_time: float = time.time()

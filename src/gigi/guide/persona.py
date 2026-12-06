@@ -28,7 +28,21 @@ PERSONAS: dict[str, dict[str, str]] = {
 }
 DEFAULT_PERSONA = "m"
 
-STARTUP_GREETING = f"Hi, I am {ROBOT_NAME}, your eye. Trust me, I am there for you."
+STARTUP_GREETING = f"I am {ROBOT_NAME}. Your eye. Trust me, I am there."
+# Spoken at start-up with a 2-second pause between the parts.
+GREETING_PARTS = (f"I am {ROBOT_NAME}.", "Your eye.", "Trust me, I am there.")
+GREETING_PAUSE = 2.0
+
+
+def speak_greeting(say: Any, pause: float = GREETING_PAUSE, sleep: Any = None) -> None:
+    """'I am Guider-We.' (2 s) 'Your eye.' (2 s) 'Trust me, I am there.'"""
+    import time as _time
+
+    sleep = sleep or _time.sleep
+    for i, part in enumerate(GREETING_PARTS):
+        if i:
+            sleep(pause)
+        say(part)
 PERSONA_QUESTION = "Do you want Guider-We M, or Guider-We F?"
 
 

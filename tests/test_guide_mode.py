@@ -74,7 +74,8 @@ def hand_kinds(session):
 
 def make_session(frames, replies=(), **cfg_overrides):
     cfg = GuideConfig.from_dict({"arrival_frames": 2, "speak_interval": 0.0, "listen_timeout": 0.01,
-                                 "decision_timeout": 0.2, "ask_persona": False, **cfg_overrides})
+                                 "decision_timeout": 0.2, "ask_persona": False, "announce_listening": False,
+                                 **cfg_overrides})
     sio = FakeIO(replies)
     reporter = EventReporter(stream=io.StringIO(), status_file=Path(_TMP) / "status_test.json")
     session = GuideSession(sio, cfg, detector=FakeDetector(frames), reporter=reporter,
@@ -836,7 +837,7 @@ class TestPersona(unittest.TestCase):
         s, sio = self.session(["Guider-We F"])
         s.cfg.ask_persona = GuideConfig().ask_persona          # default: do not ask
         s.start()
-        self.assertEqual(sio.spoken[0], "Hi, I am Guider-We, your eye. Trust me, I am there for you.")
+        self.assertEqual(sio.spoken[0], "Guide mode is on.")
         self.assertNotIn("Do you want Guider-We M, or Guider-We F?", sio.spoken)
         self.assertEqual(sio.personas, ["m"])                 # starts as Guider-We M
         self.assertEqual(load_persona(), "m")
@@ -880,15 +881,48 @@ class TestPersona(unittest.TestCase):
         self.assertEqual(sio.personas, ["f"])
         self.assertEqual(s.snapshot()["persona"], "f")
 
-    def test_boot_starts_guide_mode_and_no_motor_wakeup(self):
+    def test_boot_starts_as_guider_we_not_guide_mode_and_no_motor_wakeup(self):
         daemon = (PROJECT_ROOT / "src/gigi/core/daemon.py").read_text()
-        self.assertIn('os.environ.get("GUIDER_BOOT_ACTIVITY", "guide_mode")', daemon)
+        self.assertIn('os.environ.get("GUIDER_BOOT_ACTIVITY", "alive")', daemon)   # Guide Mode from the web
+        self.assertIn("speak_greeting(", (PROJECT_ROOT / "src/gigi/activities/alive_mode/alive_mode.py").read_text())
         robot = (PROJECT_ROOT / "src/gigi/core/robot.py").read_text()
         self.assertIn("Movement(auto_home=False)", robot)
         alive = (PROJECT_ROOT / "src/gigi/activities/alive_mode/alive_mode.py").read_text()
         self.assertNotIn("I am Gigi", alive)
         self.assertNotIn('movement_data="wave_hello"', alive)
         self.assertNotIn("home_position()", alive)
+
+    def test_greeting_parts_with_two_second_pauses(self):
+        from gigi.guide.persona import speak_greeting
+        said, slept = [], []
+        speak_greeting(said.append, sleep=slept.append)
+        self.assertEqual(said, ["I am Guider-We.", "Your eye.", "Trust me, I am there."])
+        self.assertEqual(slept, [2.0, 2.0])
+
+    def test_airpods_connected_is_announced_once(self):
+        import gigi.hardware.headset as hs
+        os.environ["GIGI_HEADSET_DIR"] = tempfile.mkdtemp()
+        try:
+            hs.save_state({"mac": "AA:BB:CC:DD:EE:FF", "mode": "talk", "enabled": True, "connected_at": 100.0})
+            ann = hs.ConnectAnnouncer()
+            self.assertIsNone(ann.check())                        # old connection: quiet
+            hs.save_state({**hs.load_state(), "connected_at": 200.0})
+            self.assertTrue(ann.check().startswith("AirPods are connected."))
+            self.assertIsNone(ann.check())                        # only once
+        finally:
+            del os.environ["GIGI_HEADSET_DIR"]
+
+    def test_listening_mode_is_announced_per_turn_and_window_is_long(self):
+        self.assertGreaterEqual(GuideConfig().listen_timeout, 15)
+        self.assertLessEqual(GuideConfig().listen_timeout, 20)
+        session, sio = make_session([[]], announce_listening=True)
+        session.say("Where would you like to go?")
+        session.tick_conversation()
+        session.tick_conversation()                                # still nothing said by the robot
+        self.assertEqual(sio.spoken.count("Listening mode is on. You can talk now."), 1)
+        session.say("Sorry?")
+        session.tick_conversation()
+        self.assertEqual(sio.spoken.count("Listening mode is on. You can talk now."), 2)
 
     def test_eye_styles_and_faces(self):
         import runpy
