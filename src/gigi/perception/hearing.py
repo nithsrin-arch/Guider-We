@@ -856,6 +856,83 @@ class Hearing:
                     traceback.print_exc()
             return stream
 
+    # --- Guider-We: whole-sentence recognition ---------------------------------
+    # Short commands ("door", "take me to the door") were cut into 2-second
+    # slices that were recognised one by one, so a word on a slice boundary
+    # was split in half and misheard. In utterance mode the speech is
+    # collected (with a little audio before it) and recognised in ONE pass
+    # once the person stops talking.
+    UTTERANCE_MAX_SECONDS = 9.5          # SenseVoice NPU model takes ~10 s at most
+
+    def _reset_utterance(self) -> None:
+        self._utt_lock = getattr(self, "_utt_lock", None) or threading.Lock()
+        with self._utt_lock:
+            self._utt_chunks: list[np.ndarray] = []
+            self._utt_prev: np.ndarray | None = None
+            self._utt_samples = 0
+        self.last_vad_speech_time = None
+
+    def _add_utterance_chunk(self, chunk: np.ndarray, speech: bool) -> None:
+        """Callback side: keep speech chunks (+ one chunk before, + the pauses inside)."""
+        if not hasattr(self, "_utt_lock"):
+            self._reset_utterance()
+        with self._utt_lock:
+            if speech:
+                if not self._utt_chunks and self._utt_prev is not None:
+                    self._utt_chunks.append(self._utt_prev)       # the start of the first word
+                    self._utt_samples += len(self._utt_prev)
+                self.last_vad_speech_time = time.time()
+            if speech or self._utt_chunks:
+                self._utt_chunks.append(chunk)
+                self._utt_samples += len(chunk)
+            else:
+                self._utt_prev = chunk
+
+    def _take_utterance(self) -> np.ndarray | None:
+        with self._utt_lock:
+            chunks = self._utt_chunks
+            self._utt_chunks, self._utt_prev, self._utt_samples = [], None, 0
+        if not chunks:
+            return None
+        audio = np.concatenate(chunks).astype(np.float32)
+        return audio[: int(TARGET_SAMPLE_RATE * self.UTTERANCE_MAX_SECONDS)]
+
+    def _listen_utterance(self, stop_event: threading.Event | None) -> str:
+        """Wait for speech, then for ``silence_duration`` of quiet; recognise once."""
+        self._reset_utterance()
+        previous = getattr(self, "_raw_buf_duration", None)
+        if getattr(self, "use_rknn", False):
+            self._raw_buf_duration = 0.5     # finer start/end detection (recognition is done once)
+        try:
+            return self._wait_and_recognise(stop_event)
+        finally:
+            if previous is not None:
+                self._raw_buf_duration = previous
+
+    def _wait_and_recognise(self, stop_event: threading.Event | None) -> str:
+        max_samples = int(TARGET_SAMPLE_RATE * self.UTTERANCE_MAX_SECONDS)
+        while True:
+            time.sleep(0.05)
+            stopping = stop_event is not None and stop_event.is_set()
+            with self._utt_lock:
+                have = self._utt_samples
+            if have == 0:
+                if stopping:
+                    return ""
+                continue
+            quiet_for = time.time() - (self.last_vad_speech_time or time.time())
+            if stopping or quiet_for > self.silence_duration or have >= max_samples:
+                break
+        audio = self._take_utterance()
+        if audio is None or len(audio) < TARGET_SAMPLE_RATE * 0.3:
+            return ""
+        if len(audio) < 8000:                # recogniser needs >= 0.5 s: pad with silence
+            audio = np.pad(audio, (0, 8000 - len(audio)))
+        self.last_segment_words = []
+        text = self.transcribe_with_dedup(audio, language="en")
+        print(f"Transcription: {text}")
+        return (text or "").strip()
+
     def contains_speech(self, audio_data: np.ndarray) -> bool:
         """Classify a PCM chunk using the fraction of speech-positive frames.
 
@@ -1266,6 +1343,16 @@ class Hearing:
                 print("[Hearing] Failed to initialize microphone. Exiting listen.")
                 return
 
+            if getattr(self, "utterance_mode", False):
+                with stream:
+                    print("Listening (whole sentence)... Speak into the microphone.")
+                    text = self._listen_utterance(stop_event)
+                if text:
+                    self.texts.append(text)
+                if stop_event is not None:
+                    stop_event.set()
+                return
+
             with stream:
                 print("Listening... Speak into the microphone.")
 
@@ -1449,7 +1536,11 @@ class Hearing:
                     audio_int16_resampled.astype(np.float32) / 32768.0
                 )
 
-                if self.contains_speech(audio_int16_resampled):
+                speech = self.contains_speech(audio_int16_resampled)
+                if getattr(self, "utterance_mode", False):
+                    self._add_utterance_chunk(audio_chunk_resampled, speech)
+                    return
+                if speech:
                     self.last_vad_speech_time = time.time()
                     try:
                         self.audio_queue.put_nowait(audio_chunk_resampled)
@@ -1473,7 +1564,11 @@ class Hearing:
                             -32768, 32767,
                         ).astype(np.int16)
 
-                        if self.contains_speech(audio_int16):
+                        speech = self.contains_speech(audio_int16)
+                        if getattr(self, "utterance_mode", False):
+                            self._add_utterance_chunk(audio_float, speech)
+                            return
+                        if speech:
                             self.last_vad_speech_time = time.time()
                             try:
                                 self.audio_queue.put_nowait(audio_float)

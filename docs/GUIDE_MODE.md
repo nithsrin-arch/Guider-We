@@ -626,3 +626,17 @@ loudness** (`GUIDER_SPEAKER_VOLUME=0.5`). The AirPods are not affected.
   so the robot reacts at once instead of after the 18 s window.
 * Start-up values: arrival size **0.20**, "straight" tolerance **0.20**,
   repeat every **4 s**.
+
+## Speech: whole sentences, 10-second window
+
+* **Whole-sentence recognition** – the robot used to cut what you said into
+  2-second slices and recognise each slice on its own, so a short word like
+  "door" on a slice boundary was split in half and misheard. In Guide Mode it
+  now collects your whole sentence (plus a moment before it, so the first word
+  is not clipped) and recognises it in one pass when you stop talking.
+* **Same meaning, many ways** – "take me to the door", "door", "the door",
+  "go to the door", "where is the door" and common mis-hearings ("takement to
+  the door", "tick me to door", "dor", "doore") all start guiding to the door.
+  The same works for chair, exit, etc.
+* **Listening window: 10 s** (`listen_timeout`) to start talking; it then
+  stops 1 s after you finish.
