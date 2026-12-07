@@ -601,3 +601,13 @@ Switch the arm off to test (or for a demo without motors):
     rm ~/Code/gigi/data/guide/arm_off         # arm on again
 
 (or set `GUIDER_ARM=off` in the robot service environment).
+
+### Speaker loudness (power)
+
+The log showed the robot switching off while it was talking (normal
+temperature, low load), so Guide Mode plays the robot speaker at **half
+loudness** (`GUIDER_SPEAKER_VOLUME=0.5`). The AirPods are not affected.
+
+    echo 0.3 > ~/Code/gigi/data/guide/speaker_volume   # quieter (0.0-1.0)
+    rm ~/Code/gigi/data/guide/speaker_volume           # back to the default
+    touch ~/Code/gigi/data/guide/speaker_off           # robot speaker silent while the AirPods play
