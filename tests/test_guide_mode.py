@@ -1151,6 +1151,8 @@ class TestDemoFixes(unittest.TestCase):
         self.assertIn("load=", line)
         src = (PROJECT_ROOT / "src/gigi/activities/guide_mode/guide_mode.py").read_text()
         self.assertIn("limit_power()", src)
+        sess = (PROJECT_ROOT / "src/gigi/guide/session.py").read_text()
+        self.assertIn("chosen = {0, 1, 2, 3}", sess)                 # GUIDER_CPUS=0-3 by default
 
 
 class TestPowerDiagnosis(unittest.TestCase):

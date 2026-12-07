@@ -64,9 +64,9 @@ def limit_power(cpus: str | None = None, threads: int = 2) -> set[int] | None:
 
     * Few threads for every math library (ONNX, OpenMP, BLAS, CTranslate2).
     * On the Orange Pi's 8-core RK3588 the process (and everything it starts)
-      runs on the 4 low-power A55 cores plus 2 of the 4 fast A76 cores, so
-      the power-hungry big cores can never all run flat out at once.
-      ``GUIDER_CPUS=all`` turns this off, ``GUIDER_CPUS=0-3`` is the most frugal.
+      runs only on the 4 low-power A55 cores (0-3, the default ``GUIDER_CPUS=0-3``),
+      so the power-hungry A76 cores are never used by Guide Mode.
+      ``GUIDER_CPUS=0-5`` adds 2 fast cores, ``GUIDER_CPUS=all`` turns this off.
     """
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "CT2_INTRA_THREADS",
                 "NUMEXPR_NUM_THREADS"):
@@ -84,7 +84,7 @@ def limit_power(cpus: str | None = None, threads: int = 2) -> set[int] | None:
             elif part.strip():
                 chosen.add(int(part))
     elif total == 8:
-        chosen = {0, 1, 2, 3, 4, 5}
+        chosen = {0, 1, 2, 3}             # GUIDER_CPUS=0-3: low-power cores only
     else:
         return None
     chosen = {c for c in chosen if 0 <= c < max(total, 1)}
