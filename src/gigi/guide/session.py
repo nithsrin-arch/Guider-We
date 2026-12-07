@@ -71,6 +71,9 @@ def limit_power(cpus: str | None = None, threads: int = 2) -> set[int] | None:
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "CT2_INTRA_THREADS",
                 "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(var, str(threads))
+    # Robot speaker at half loudness: the amplifier's current peaks while
+    # talking were the last thing logged before the robot switched off.
+    os.environ.setdefault("GUIDER_SPEAKER_VOLUME", "0.5")
     spec = (cpus if cpus is not None else os.environ.get("GUIDER_CPUS", "")).strip().lower()
     if spec == "all" or not hasattr(os, "sched_setaffinity"):
         return None

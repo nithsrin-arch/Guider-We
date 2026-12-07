@@ -1125,7 +1125,8 @@ class TestDemoFixes(unittest.TestCase):
         if not hasattr(os, "sched_getaffinity"):
             self.skipTest("no CPU affinity on this OS")
         before = os.sched_getaffinity(0)
-        saved = {k: os.environ.get(k) for k in ("OMP_NUM_THREADS",)}
+        saved = {k: os.environ.get(k) for k in ("OMP_NUM_THREADS", "GUIDER_SPEAKER_VOLUME", "OPENBLAS_NUM_THREADS",
+                                                "MKL_NUM_THREADS", "CT2_INTRA_THREADS", "NUMEXPR_NUM_THREADS")}
         try:
             os.environ.pop("OMP_NUM_THREADS", None)
             one = min(before)
@@ -1189,6 +1190,35 @@ class TestPowerDiagnosis(unittest.TestCase):
         self.assertIn("tap: right_shoulder", text)
         self.assertIn("said: Entered guide mode.", text)
         self.assertNotIn("frame", text)
+
+
+class TestSpeakerVolume(unittest.TestCase):
+    def test_volume_cap_and_speaker_off(self):
+        import gigi.hardware.headset as hs
+        d = tempfile.mkdtemp()
+        saved = {k: os.environ.get(k) for k in ("GIGI_GUIDE_DIR", "GUIDER_SPEAKER_VOLUME")}
+        os.environ["GIGI_GUIDE_DIR"] = d
+        hs._speaker_forced_until = 0.0
+        try:
+            os.environ.pop("GUIDER_SPEAKER_VOLUME", None)
+            self.assertEqual(hs.robot_speaker_volume(), 1.0)
+            os.environ["GUIDER_SPEAKER_VOLUME"] = "0.5"
+            self.assertEqual(hs.robot_speaker_volume(), 0.5)
+            with open(os.path.join(d, "speaker_volume"), "w") as fh:
+                fh.write("0.3")
+            self.assertEqual(hs.robot_speaker_volume(), 0.3)
+            open(os.path.join(d, "speaker_off"), "w").close()
+            self.assertEqual(hs.robot_speaker_volume(headset_playing=True), 0.0)
+            self.assertEqual(hs.robot_speaker_volume(headset_playing=False), 0.3)   # no AirPods: still audible
+            hs.force_robot_speaker(5)
+            self.assertEqual(hs.robot_speaker_volume(True), 1.0)
+        finally:
+            hs._speaker_forced_until = 0.0
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 class TestMinCenterGestures(unittest.TestCase):

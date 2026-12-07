@@ -311,7 +311,9 @@ def _route_to_headset(sound: Any, file: str) -> None:
         muted = headset.speaker_muted()
         played = headset.mirror_play(file)
         if hasattr(sound, "set_volume"):
-            sound.set_volume(0.0 if (muted and played) else 1.0)
+            # Guide Mode caps the robot speaker (its amplifier's current peaks
+            # can make the robot's power supply cut out).
+            sound.set_volume(0.0 if (muted and played) else headset.robot_speaker_volume(played))
     except Exception:
         pass
 

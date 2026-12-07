@@ -732,6 +732,38 @@ def force_robot_speaker(seconds: float = 8.0) -> None:
     _speaker_forced_until = max(_speaker_forced_until, time.time() + seconds)
 
 
+def robot_speaker_volume(headset_playing: bool = False) -> float:
+    """Robot speaker loudness 0.0-1.0 (1.0 = as before).
+
+    ``GUIDER_SPEAKER_VOLUME`` (Guide Mode sets 0.5 by default) or the number in
+    ``data/guide/speaker_volume``. The file ``data/guide/speaker_off`` silences
+    the robot speaker while the AirPods play the speech (AirPods only).
+    """
+    if time.time() < _speaker_forced_until:
+        return 1.0                             # "AirPods are connected." on the robot speaker
+    base = os.environ.get("GIGI_GUIDE_DIR")
+    if not base:
+        try:
+            from gigi.core.config import DATA_DIR
+
+            base = os.path.join(str(DATA_DIR), "guide")
+        except Exception:
+            base = "data/guide"
+    if headset_playing and os.path.exists(os.path.join(base, "speaker_off")):
+        return 0.0
+    value = os.environ.get("GUIDER_SPEAKER_VOLUME", "")
+    try:
+        path = os.path.join(base, "speaker_volume")
+        if os.path.exists(path):
+            value = open(path, encoding="utf-8").read().strip() or value
+    except OSError:
+        pass
+    try:
+        return min(1.0, max(0.0, float(value))) if value else 1.0
+    except ValueError:
+        return 1.0
+
+
 def speaker_muted() -> bool:
     """True when the headset should be the ONLY output (mirror switched off)."""
     if time.time() < _speaker_forced_until:
