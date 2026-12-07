@@ -133,8 +133,28 @@ def parse_decision(text: str) -> str | None:
     return None
 
 
-def parse_intent(text: str) -> Intent:
+# How speech recognition often writes the destinations (fixed before parsing).
+MISHEARD: dict[str, str] = {
+    "dor": "door", "dore": "door", "doer": "door", "dour": "door", "doar": "door", "dooor": "door",
+    "the or": "door", "da door": "the door", "tha door": "the door", "to door": "to the door",
+    "chare": "chair", "cher": "chair", "chairs": "chair", "share": "chair", "cheer": "chair",
+    "exits": "exit", "exist": "exit", "egzit": "exit", "eggs it": "exit", "x it": "exit",
+    "takement": "take me", "takeme": "take me", "take meet": "take me", "tick me": "take me",
+    "tech me": "take me", "check me": "take me", "taking me": "take me", "takes me": "take me",
+    "bring meet": "bring me", "gimme": "give me",
+}
+
+
+def fix_mishearing(text: str) -> str:
+    """Correct common recognition slips: "takement to the dor" -> "take me to the door"."""
     t = _clean(text)
+    for wrong in sorted(MISHEARD, key=len, reverse=True):
+        t = re.sub(rf"\b{re.escape(wrong)}\b", MISHEARD[wrong], t)
+    return " ".join(t.split())
+
+
+def parse_intent(text: str) -> Intent:
+    t = fix_mishearing(text)
     if not t:
         return Intent("none", text=text)
     t = re.sub(r"^(?:hey |hi |ok |okay )?(?:gigi|guider we|guide we|guider)[, ]*", "", t).strip() or t
@@ -169,14 +189,23 @@ def parse_intent(text: str) -> Intent:
 
 def find_place(text: str) -> str | None:
     """The longest known destination named anywhere in ``text`` (or None)."""
+    import difflib
+
     from gigi.guide.navigator import SYNONYMS
 
-    t = _clean(text)
+    t = fix_mishearing(text)
     for name in sorted(SYNONYMS, key=len, reverse=True):
         if name in ("sign",):
             continue
         if re.search(rf"\b{re.escape(name)}s?\b", t):
             return name
+    # Near misses of one-word places ("doore", "chiar"): close spelling counts.
+    singles = [n for n in SYNONYMS if " " not in n and len(n) >= 4 and n != "sign"]
+    for word in t.split():
+        if len(word) >= 3:
+            close = difflib.get_close_matches(word, singles, n=1, cutoff=0.8)
+            if close:
+                return close[0]
     return None
 
 

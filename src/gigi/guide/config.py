@@ -118,7 +118,7 @@ class GuideConfig:
     decision_timeout: float = 15.0       # seconds to wait for a yes/no (then left/right) answer
 
     # --- Conversation -----------------------------------------------------
-    listen_timeout: float = 18.0         # one listening window (seconds)
+    listen_timeout: float = 10.0         # one listening window (seconds)
     listen_continuous: bool = True       # wait the whole window for the person to start talking
     end_of_speech: float = 1.0           # seconds of quiet after the person talks = they finished (was 18 s: slow)
     announce_listening: bool = True      # say "Listening mode is on. You can talk now." at each new turn

@@ -934,8 +934,7 @@ class TestPersona(unittest.TestCase):
             del os.environ["GIGI_HEADSET_DIR"]
 
     def test_listening_mode_is_announced_per_turn_and_window_is_long(self):
-        self.assertGreaterEqual(GuideConfig().listen_timeout, 15)
-        self.assertLessEqual(GuideConfig().listen_timeout, 20)
+        self.assertEqual(GuideConfig().listen_timeout, 10.0)
         session, sio = make_session([[]], announce_listening=True)
         session.say("Where would you like to go?")
         session.tick_conversation()
@@ -1313,6 +1312,65 @@ class TestNoFreezeAfterHazard(unittest.TestCase):
     def test_demo_defaults(self):
         cfg = GuideConfig()
         self.assertEqual((cfg.arrival_area, cfg.center_tolerance, cfg.speak_interval), (0.2, 0.2, 4.0))
+
+
+class TestSpeechUnderstanding(unittest.TestCase):
+    """'take me to the door', 'door', misheard versions -> the same request; whole-sentence recognition."""
+
+    def test_all_door_requests_are_the_same(self):
+        for text in ("take me to the door", "Take me to the door.", "door", "the door", "Door!",
+                     "takement to the door", "take me to the dor", "tick me to door", "go to the door",
+                     "bring me to the door", "where is the door", "doore", "take me to door please"):
+            intent = parse_intent(text)
+            self.assertEqual((intent.name, intent.target), ("navigate", "door"), text)
+
+    def test_other_places_and_commands_still_work(self):
+        self.assertEqual(parse_intent("chair").target, "chair")
+        self.assertEqual(parse_intent("take me to the exit").target, "exit")
+        self.assertEqual(parse_intent("stop").name, "stop")
+        self.assertEqual(parse_intent("help me").name, "help")
+        self.assertEqual(parse_intent("what do you see").name, "describe")
+
+    def hearing(self):
+        import gigi.perception.hearing as hm
+        h = hm.Hearing.__new__(hm.Hearing)
+        h.silence_duration = 0.2
+        h.use_rknn = False
+        h.texts = []
+        h.heard = []
+
+        def transcribe(audio, language="en"):
+            h.heard.append(len(audio))
+            return "take me to the door"
+        h.transcribe_with_dedup = transcribe
+        return h, hm
+
+    def test_whole_sentence_is_recognised_once_with_the_start_kept(self):
+        h, hm = self.hearing()
+        h._reset_utterance()
+        sr = hm.TARGET_SAMPLE_RATE
+        quiet, speech = np.zeros(sr // 2, np.float32), np.full(sr // 2, 0.2, np.float32)
+        h._add_utterance_chunk(quiet, False)
+        h._add_utterance_chunk(quiet, False)          # only the last quiet chunk is kept (word start)
+        h._add_utterance_chunk(speech, True)
+        h._add_utterance_chunk(quiet, False)          # a pause inside the sentence is kept
+        h._add_utterance_chunk(speech, True)
+        text = h._wait_and_recognise(threading.Event())
+        self.assertEqual(text, "take me to the door")
+        self.assertEqual(h.heard, [4 * (sr // 2)])    # one recognition of the whole sentence
+
+    def test_no_speech_returns_nothing_when_the_window_ends(self):
+        h, _ = self.hearing()
+        h._reset_utterance()
+        stop = threading.Event()
+        stop.set()
+        self.assertEqual(h._wait_and_recognise(stop), "")
+        self.assertEqual(h.heard, [])
+
+    def test_guide_mode_uses_whole_sentences_and_a_10_second_window(self):
+        self.assertEqual(GuideConfig().listen_timeout, 10.0)
+        src = (PROJECT_ROOT / "src/gigi/guide/session.py").read_text()
+        self.assertIn("hearing.utterance_mode = True", src)
 
 
 class TestMinCenterGestures(unittest.TestCase):

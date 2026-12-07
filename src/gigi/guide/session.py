@@ -491,8 +491,11 @@ class GigiRobotIO(GuideIO):
         previous_silence = getattr(hearing, "silence_duration", None)
         try:
             hearing.texts = []
+            # Recognise the whole sentence in one pass (short commands such as
+            # "door" were split across 2-second slices and misheard).
+            hearing.utterance_mode = True
             if previous_silence is not None:
-                # The window (``timeout``, 15-20 s) is how long it waits for the person to
+                # The window (``timeout``, 10 s) is how long it waits for the person to
                 # START talking. Once they have spoken, a short quiet means they finished,
                 # so the answer is handled at once (it used to wait the whole 18 s).
                 hearing.silence_duration = float(self.end_of_speech)
