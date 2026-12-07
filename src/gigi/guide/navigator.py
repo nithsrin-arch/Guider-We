@@ -441,7 +441,8 @@ class HazardRule:
     message: str
     decision: str | None = None        # question asked in the decision phase
     in_path_only: bool = False         # only when |offset| < 0.5
-    tap: bool = True                   # also tap the person with the right hand (False = voice only)
+    tap: bool = True                   # warn with "Stop! Stop! Stop!" (voice only - the arm tap is off:
+                                       # the servo current made the robot shut down)
     avoid: bool = False                # in the way: say how many steps away and which side to step to
     gap: bool = False                  # couch / stairs: walk through a visible gap, else go left or right
 
@@ -613,8 +614,8 @@ class HazardAssessor:
                 else:
                     move = self.avoid_side(det, prefer_side)
                     msg = f"{msg}{where}. There is no gap. Go to your {move} to avoid it."
-            if severity == "emergency":
-                msg = f"{STOP_WARNING} {msg}"
+            if severity == "emergency" or rule.tap:
+                msg = f"{STOP_WARNING} {msg}"        # replaces the old right-hand tap
             return HazardEvent(det.label, severity, msg, rule.decision, side, det.area_ratio, tap=rule.tap,
                                steps=steps, move=move)
         return None
