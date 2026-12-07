@@ -575,9 +575,9 @@ sure the calibrated MIN/MAX are not past the arm's mechanical limits.
 
 Guide Mode now limits its own peak power:
 
-* It runs only on the 4 low-power cores of the RK3588 (default
-  `GUIDER_CPUS=0-3`; `GUIDER_CPUS=0-5` adds 2 fast cores, `GUIDER_CPUS=all`
-  turns this off),
+* It runs at **medium power**: the 4 low-power cores + 2 of the 4 fast cores
+  of the RK3588 (default `GUIDER_CPUS=0-5`; `GUIDER_CPUS=0-3` = low power,
+  `GUIDER_CPUS=all` = full power),
   and every math library uses at most 2 threads.
 * `Logs/guide_power.log` gets the CPU temperature and load every 10 s, written
   straight to disk. After a sudden power-off, look at its last lines:
