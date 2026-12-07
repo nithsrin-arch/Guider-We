@@ -234,6 +234,9 @@ class Navigator:
         self._last_key: tuple[str, str, str] | None = None
         self.arrived = False
         self.close_hold_frames = 8          # "too close to see" is trusted for this many frames
+        self.seen_count = 0                 # most matching objects seen in one picture (2 doors -> 2)
+        self.skip_big_frames = 0            # ignore a big target this many frames (the door just passed)
+        self.leg = 1                        # 1 = first door, 2 = next door, ...
 
     def was_close(self) -> bool:
         """The target was last seen big and roughly ahead (it may now fill the whole picture)."""
@@ -252,12 +255,38 @@ class Navigator:
                    hfov_deg=float(getattr(cfg, "camera_hfov_deg", 66.0)),
                    step_length=float(getattr(cfg, "step_length_m", 0.7)))
 
+    @property
+    def is_door(self) -> bool:
+        return "door" in self.target.labels
+
     def _pick(self, detections: Sequence[Detection]) -> Detection | None:
         hits = [d for d in detections if self.target.matches(d)]
+        if self.skip_big_frames > 0:
+            # Just went through a door: it still fills the picture behind/around
+            # the person - don't "arrive" at it again, look for the next one.
+            self.skip_big_frames -= 1
+            hits = [d for d in hits if d.area_ratio < self.arrival_area * 0.5]
         if not hits:
             return None
-        # Prefer the closest (largest) instance, tie-broken by confidence.
+        self.seen_count = max(self.seen_count, len(hits))
+        if len(hits) > 1 and self._offset is not None:
+            # Several doors: stay on the one being followed (nearest to where it
+            # was), so the guidance doesn't jump between doors.
+            return min(hits, key=lambda d: (abs(d.center_offset - self._offset) - 0.5 * d.area_ratio))
+        # The first door = the closest (largest) one, tie-broken by confidence.
         return max(hits, key=lambda d: (d.area_ratio, d.confidence))
+
+    def next_leg(self) -> None:
+        """Reached one door with another one beyond it: guide on to the next door."""
+        self.leg += 1
+        self.seen_count = 0
+        self.skip_big_frames = 6
+        self.arrived = False
+        self._offset = self._area = self._metres = None
+        self._close_count = 0
+        self._missing = 0
+        self._ever_seen = False
+        self._last_key = None
 
     def direction_for(self, offset: float) -> str:
         if self.mirror:
@@ -354,7 +383,15 @@ class Navigator:
         if first_sight:
             door = det.extra.get("door") if isinstance(det.extra, dict) else None
             seen = door.get("text") if isinstance(door, dict) and door.get("text") else f"the {name}"
-            msg = f"I can see {seen}. {msg}"
+            n = sum(1 for d in detections if self.target.matches(d))
+            if n >= 2 and self.is_door:
+                first = f" The first one is {seen}." if door else ""
+                msg = (f"I can see {n} doors. I will take you through the first door, "
+                       f"then to the next one.{first} {msg}")
+            elif self.leg > 1:
+                msg = f"I can see the next {name}. {msg}"
+            else:
+                msg = f"I can see {seen}. {msg}"
         key = ("guiding", direction, distance if steps is None else str(step_bucket(steps)))
         changed = key != self._last_key
         self._last_key = key

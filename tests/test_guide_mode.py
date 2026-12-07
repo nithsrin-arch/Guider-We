@@ -17,6 +17,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 _TMP = tempfile.mkdtemp(prefix="gigi_guide_test_")
 os.environ["GIGI_GUIDE_DIR"] = _TMP
+os.environ.setdefault("GUIDER_ONLINE", "0")   # no network check in tests
 
 from gigi.guide.config import GuideConfig, load_guide_config, save_guide_config  # noqa: E402
 from gigi.guide.detector import COCO_NAMES, Detection, GuideDetector, decode_yolo_output, letterbox  # noqa: E402
@@ -2099,7 +2100,7 @@ class TestSessionFlow(unittest.TestCase):
         self.run_ticks(session, 6)
         self.assertEqual(session.state, "arrived")          # waits for the person's answer
         self.assertEqual(hand_kinds(session), ["pat"])
-        self.assertTrue(any("We made it" in s for s in sio.spoken))
+        self.assertTrue(any("Lesgooooo!! We reached the door" in s for s in sio.spoken))
         self.assertTrue(any(s.startswith("Turn") for s in sio.spoken))
         session.shutdown()
 
@@ -2226,3 +2227,57 @@ class TestConfigAndDaemon(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTwoDoorsOfflineAndSuccess(unittest.TestCase):
+    def run_ticks(self, session, n):
+        for _ in range(n):
+            session.step_perception_once()
+            session.tick()
+
+    def test_two_doors_first_door_then_next_door(self):
+        # Two doors: the near one (left, bigger) and a far one (right).
+        both = [det("door", 0.3, 0.5, 0.15, 0.3), det("door", 0.8, 0.5, 0.05, 0.1)]
+        near = [det("door", 0.5, 0.5, 0.5, 0.6), det("door", 0.85, 0.5, 0.05, 0.1)]
+        passed = [det("door", 0.5, 0.5, 0.9, 0.95)]          # the first door, still filling the picture
+        nxt = [det("door", 0.5, 0.5, 0.5, 0.6)]              # the next door, reached
+        frames = [both] * 2 + [near] * 3 + [passed] * 3 + [nxt] * 4
+        session, sio = make_session(frames, replies=[])
+        session.start(target="door")
+        self.run_ticks(session, 5)
+        self.assertTrue(any("I can see 2 doors" in s and "first door" in s for s in sio.spoken), sio.spoken)
+        self.assertTrue(any("Lesgooooo!! We reached the first door" in s for s in sio.spoken), sio.spoken)
+        self.assertEqual(session.state, "guiding")          # carries on to the next door
+        self.assertEqual(session.navigator.leg, 2)
+        self.run_ticks(session, 7)
+        self.assertEqual(session.state, "arrived")
+        self.assertEqual(sio.sounds.count("success"), 2)
+        self.assertTrue(any("We reached the last door" in s for s in sio.spoken), sio.spoken)
+        session.shutdown()
+
+    def test_follows_first_door_not_jumping(self):
+        nav = Navigator(resolve_target("door"), 0.15, 0.16, 2)
+        nav.update([det("door", 0.3, 0.5, 0.15, 0.3), det("door", 0.8, 0.5, 0.1, 0.2)])
+        # Now the far door looks a bit bigger for one frame: keep following the first one.
+        u = nav.update([det("door", 0.3, 0.5, 0.12, 0.25), det("door", 0.8, 0.5, 0.15, 0.3)])
+        self.assertLess(u.offset, 0)
+
+    def test_offline_message_after_entering_guide_mode(self):
+        session, sio = make_session([[]])
+        session.start()
+        i = sio.spoken.index("Entered guide mode.")
+        self.assertIn("offline mode", sio.spoken[i + 1])
+        self.assertIn("local planner", sio.spoken[i + 1])
+        self.assertIn("Where should I take you", " ".join(sio.spoken[i + 2:]))
+        session.shutdown()
+
+    def test_planner_message_online(self):
+        from gigi.guide.session import planner_message
+        self.assertIn("online", planner_message(True))
+        self.assertIn("Connect me to the internet", planner_message(False))
+
+    def test_success_chime_file(self):
+        from gigi.guide import sounds
+        path = sounds.success_wav(os.path.join(_TMP, "chime.wav"))
+        self.assertTrue(1.0 > sounds.duration(path) > 0.5)
+        self.assertGreater(int(np.abs(sounds.success_samples()).max()), 5000)
