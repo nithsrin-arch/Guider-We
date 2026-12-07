@@ -196,6 +196,34 @@ from gigi.guide.navigator import (STOP_WARNING, GuidanceUpdate, HazardAssessor, 
 
 logger = logging.getLogger("gigi.guide.session")
 
+OFFLINE_MESSAGE = ("I am in offline mode. Connect me to the internet to guide you "
+                   "to your destination using maps. For now, I use my local planner.")
+ONLINE_MESSAGE = "I am online, but maps are not set up yet. For now, I use my local planner."
+SUCCESS_MESSAGE = "Lesgooooo!! We reached the {target}!"
+
+
+def internet_available(timeout: float = 1.5) -> bool:
+    """Quick check for an internet connection (``GUIDER_ONLINE=0/1`` overrides it)."""
+    forced = os.environ.get("GUIDER_ONLINE", "").strip().lower()
+    if forced in ("0", "no", "off", "false"):
+        return False
+    if forced in ("1", "yes", "on", "true"):
+        return True
+    import socket
+
+    for host in ("1.1.1.1", "8.8.8.8"):
+        try:
+            with socket.create_connection((host, 53), timeout=timeout):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def planner_message(online: bool) -> str:
+    return ONLINE_MESSAGE if online else OFFLINE_MESSAGE
+
+
 STATES = ("conversation", "guiding", "decision", "arrived", "paused", "help", "stopped")
 
 # A hazard older than this when the main thread gets to it is not spoken:
@@ -234,6 +262,11 @@ class GuideIO:
 
     def show_text(self, text: str | None) -> None:
         """Show a short text card on the face screen (``None`` clears it)."""
+
+    def play_sound(self, name: str) -> None:
+        """Play a short sound effect, e.g. ``"success"`` (no-op without a speaker)."""
+        self.sounds = getattr(self, "sounds", [])
+        self.sounds.append(name)
 
     def close(self) -> None:
         pass
@@ -429,6 +462,13 @@ class GigiRobotIO(GuideIO):
         except Exception as exc:
             logger.error("Speech failed (%s): %s", exc, text)
 
+    def play_sound(self, name: str) -> None:
+        super().play_sound(name)
+        if name == "success":
+            from gigi.guide.sounds import play_success
+
+            play_success(wait=True)
+
     def _enable_headset_hearing(self) -> Any:
         """Hearing was off at start (no microphone); turn it on once AirPods can listen."""
         now = time.time()
@@ -603,6 +643,10 @@ class SimIO(GuideIO):
     def say(self, text: str) -> None:
         self.spoken.append(text)
         self.out(f"GUIDER-WE 🤖: {text}")
+
+    def play_sound(self, name: str) -> None:
+        super().play_sound(name)
+        self.out(f"SOUND 🔊: {name}")
 
     def listen(self, timeout: float) -> str:
         if self.script:
@@ -1340,13 +1384,33 @@ class GuideSession:
         if speak:
             self.say(update.message)
 
+    def celebrate(self, what: str) -> None:
+        """Success sound + "Lesgooooo!! We reached ..." at every destination reached."""
+        try:
+            self.io.play_sound("success")
+        except Exception as exc:
+            logger.warning("Success sound failed: %s", exc)
+        self.reporter.emit("success", target=what)
+        self.say(SUCCESS_MESSAGE.format(target=what))
+
     def on_arrived(self) -> None:
+        nav = self.navigator
+        if nav is not None and nav.is_door and nav.seen_count >= 2:
+            # Two (or more) doors were in view: this was the first one. Go
+            # through it, then on to the next door - guide mode carries on.
+            self.feedback.pat()
+            self.reporter.emit("waypoint", target=self.target_name, leg=nav.leg)
+            self.celebrate("first door" if nav.leg == 1 else f"door number {nav.leg}")
+            self.say("Walk through this door. Now I will take you to the next door.")
+            nav.next_leg()
+            self.last_guidance = None
+            return
         self.set_state("arrived")
         self.feedback.pat()                 # gentle right-hand pat
         self.last_route = summarize_route(self.route, time.time() - self._route_start, self.target_name)
         self.reporter.emit("arrived", target=self.target_name)
         self.reporter.emit("route", **self.last_route)
-        self.say(self.dialogue.arrived(self.target_name))
+        self.celebrate(self.target_name if not nav or nav.leg == 1 else f"last {self.target_name}")
         self.navigator = None
         self._back_to_original_model()
         # Wait for the person: stop guide mode, or go somewhere else.
@@ -1394,6 +1458,7 @@ class GuideSession:
         self.io.set_persona(self.persona)                  # saved face + voice until the person chooses
         self.io.show_text("Guide mode")
         self.say("Entered guide mode.")                   # started from the website (demo)
+        self.say(planner_message(internet_available()))
         self._announcer = None
         try:
             from gigi.hardware.headset import ConnectAnnouncer

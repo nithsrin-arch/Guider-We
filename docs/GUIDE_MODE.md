@@ -670,3 +670,21 @@ every few listening windows, but never gives up on its own):
   mode ends and the robot goes back to Guider-We;
 * "no" → "Where should I take you next?";
 * a new place ("take me to the chair") → guides there.
+
+### Two doors, offline planner message, success sound
+
+* **Two doors in view:** the robot says "I can see 2 doors. I will take you
+  through the first door, then to the next one." It guides to the nearest
+  door and stays on it (it does not jump to the other door). At the first
+  door it plays the success sound, says "Lesgooooo!! We reached the first
+  door!" and "Walk through this door. Now I will take you to the next door.",
+  ignores the door just passed for a few frames, and guides on. At the last
+  door it plays the sound again and asks whether to stop guide mode.
+* **After "Entered guide mode."** the robot checks for internet. Offline it
+  says "I am in offline mode. Connect me to the internet to guide you to your
+  destination using maps. For now, I use my local planner." (Online: "I am
+  online, but maps are not set up yet ..."). `GUIDER_ONLINE=0/1` skips the check.
+* **Success sound:** a short rising chime made by `src/gigi/guide/sounds.py`
+  (saved once as `data/guide/success.wav`), played on the robot speaker at the
+  guide-mode loudness cap and on the AirPods, followed by
+  "Lesgooooo!! We reached the <destination>!" at every destination.
