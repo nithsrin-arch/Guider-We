@@ -901,13 +901,21 @@ class Hearing:
         """Wait for speech, then for ``silence_duration`` of quiet; recognise once."""
         self._reset_utterance()
         previous = getattr(self, "_raw_buf_duration", None)
+        proc = getattr(self, "audio_processor", None)
+        proc_prev = (proc.buffer_duration, proc.min_audio_length) if proc is not None else None
         if getattr(self, "use_rknn", False):
             self._raw_buf_duration = 0.5     # finer start/end detection (recognition is done once)
+        elif proc is not None:
+            # CPU (faster-whisper): 0.5 s pieces instead of 2 s, so the end of
+            # the sentence is noticed ~1.5 s sooner.
+            proc.buffer_duration, proc.min_audio_length = 0.5, 0.25
         try:
             return self._wait_and_recognise(stop_event)
         finally:
             if previous is not None:
                 self._raw_buf_duration = previous
+            if proc_prev is not None:
+                proc.buffer_duration, proc.min_audio_length = proc_prev
 
     def _wait_and_recognise(self, stop_event: threading.Event | None) -> str:
         max_samples = int(TARGET_SAMPLE_RATE * self.UTTERANCE_MAX_SECONDS)
@@ -929,8 +937,14 @@ class Hearing:
         if len(audio) < 8000:                # recogniser needs >= 0.5 s: pad with silence
             audio = np.pad(audio, (0, 8000 - len(audio)))
         self.last_segment_words = []
-        text = self.transcribe_with_dedup(audio, language="en")
-        print(f"Transcription: {text}")
+        t0 = time.time()
+        self._fast_decode = True             # one short sentence: greedy, no timestamps, no 2nd VAD
+        try:
+            text = self.transcribe_with_dedup(audio, language="en")
+        finally:
+            self._fast_decode = False
+        self.last_recognition_seconds = round(time.time() - t0, 2)
+        print(f"Transcription ({self.last_recognition_seconds}s): {text}")
         return (text or "").strip()
 
     def contains_speech(self, audio_data: np.ndarray) -> bool:
@@ -1148,14 +1162,16 @@ class Hearing:
                 return ""
         else:
             try:
+                fast = getattr(self, "_fast_decode", False)
                 segments, info = self.model.transcribe(
                     audio_float,
-                    beam_size=BEAM_SIZE,
-                    best_of=BEST_OF,
+                    beam_size=1 if fast else BEAM_SIZE,
+                    best_of=1 if fast else BEST_OF,
                     language=language,
                     condition_on_previous_text=False,
-                    word_timestamps=True,
-                    vad_filter=VAD_FILTER,
+                    word_timestamps=not fast,
+                    without_timestamps=fast,
+                    vad_filter=VAD_FILTER and not fast,
                     no_speech_threshold=NO_SPEECH_THRESHOLD,
                     repetition_penalty=REPETITION_PENALTY,
                     compression_ratio_threshold=2.4,

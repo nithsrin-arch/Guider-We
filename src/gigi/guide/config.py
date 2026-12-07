@@ -121,7 +121,7 @@ class GuideConfig:
     # --- Conversation -----------------------------------------------------
     listen_timeout: float = 10.0         # one listening window (seconds)
     listen_continuous: bool = True       # wait the whole window for the person to start talking
-    end_of_speech: float = 1.0           # seconds of quiet after the person talks = they finished (was 18 s: slow)
+    end_of_speech: float = 0.8           # seconds of quiet after the person talks = they finished (was 18 s: slow)
     announce_listening: bool = True      # say "Listening mode is on. You can talk now." at each new turn
     ask_persona: bool = False            # ask "Guider-We M or Guider-We F?" at start (off: start as M, switch in the app)
     use_llm: bool = False                # free-form chat via the configured LLM client
