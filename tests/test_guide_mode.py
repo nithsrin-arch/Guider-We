@@ -1373,6 +1373,225 @@ class TestSpeechUnderstanding(unittest.TestCase):
         self.assertIn("hearing.utterance_mode = True", src)
 
 
+# ---------------------------------------------------------------------------
+# Test data: synthetic camera pictures of different kinds of doors
+# ---------------------------------------------------------------------------
+WALL_BGR = (170, 200, 215)          # light beige wall
+
+
+def door_picture(kind, w=W, h=H):
+    """A wall with one door of the given kind; returns (BGR frame, door box)."""
+    import cv2
+    img = np.zeros((h, w, 3), np.uint8)
+    img[:] = WALL_BGR
+    rng = np.random.default_rng(1)
+    img = np.clip(img.astype(int) + rng.integers(-6, 7, img.shape), 0, 255).astype(np.uint8)
+    bw, bh = (int(w * 0.42), int(h * 0.78)) if kind.startswith("double") else (int(w * 0.24), int(h * 0.78))
+    x, y = (w - bw) // 2, int(h * 0.12)
+    door = img[y:y + bh, x:x + bw]
+    if kind in ("white", "double white"):
+        door[:] = (238, 240, 242)
+    elif kind in ("wooden", "double wooden"):
+        door[:] = (35, 75, 125)                 # brown (BGR)
+        for i in range(0, bw, 9):               # wood grain
+            door[:, i:i + 2] = (28, 62, 105)
+    elif kind == "metal":
+        door[:] = (140, 140, 138)
+    elif kind == "red":
+        door[:] = (40, 40, 200)
+    elif kind == "glass":
+        door[:] = (190, 195, 195)               # see-through: a busy scene behind, little colour
+        for i in range(0, bw, 6):
+            cv2.line(door, (i, 0), (i, bh), (80, 85, 85), 1)
+        for j in range(0, bh, 7):
+            cv2.line(door, (0, j), (bw, j), (110, 112, 112), 1)
+    elif kind == "open":
+        door[:] = (22, 22, 25)                  # dark room behind an open doorway
+    if kind.startswith("double"):
+        cv2.line(door, (bw // 2, 0), (bw // 2, bh), (60, 60, 60), 2)
+    cv2.rectangle(img, (x, y), (x + bw, y + bh), (90, 90, 90), 3)   # door frame
+    return img, (x, y, bw, bh)
+
+
+class TestDoorKinds(unittest.TestCase):
+    """Different kinds of doors are told apart (test pictures above)."""
+
+    def classify(self, kind):
+        from gigi.guide.doors import classify_door
+        frame, box = door_picture(kind)
+        return classify_door(frame, box)
+
+    def test_each_kind_of_door(self):
+        expected = {
+            "white": ("white", "single", "closed", "a white door"),
+            "wooden": ("wooden", "single", "closed", "a brown wooden door"),
+            "metal": ("metal", "single", "closed", "a metal door"),
+            "red": ("red", "single", "closed", "a red door"),
+            "glass": ("glass", "single", "closed", "a glass door"),
+            "open": ("", "single", "open", "an open doorway"),
+            "double white": ("white", "double", "closed", "a white double door"),
+            "double wooden": ("wooden", "double", "closed", "a brown wooden double door"),
+        }
+        for kind, (material, shape, state, text) in expected.items():
+            info = self.classify(kind)
+            self.assertEqual((info["material"], info["shape"], info["state"], info["text"]),
+                             (material, shape, state, text), kind)
+
+    def test_requests_for_a_kind_of_door(self):
+        cases = {"take me to the glass door": ("glass door", {"material": "glass"}),
+                 "brown door": ("wooden door", {"material": "wooden"}),
+                 "the white double door": ("white double door", {"material": "white", "shape": "double"}),
+                 "open doorway": ("open doorway", {"state": "open"}),
+                 "door": ("door", {})}
+        for text, (name, kind) in cases.items():
+            intent = parse_intent(text)
+            spec = resolve_target(intent.target)
+            self.assertEqual((intent.name, spec.name, spec.kind, spec.labels), ("navigate", name, kind, {"door"}), text)
+
+    def test_the_asked_for_door_is_chosen(self):
+        from gigi.guide.doors import classify_door
+        white_frame, white_box = door_picture("white")
+        glass_frame, glass_box = door_picture("glass")
+        white = det("door", 0.15, 0.5, 0.2, 0.6, extra={"door": classify_door(white_frame, white_box)})
+        glass = det("door", 0.85, 0.5, 0.2, 0.6, extra={"door": classify_door(glass_frame, glass_box)})
+        nav = Navigator(resolve_target("glass door"), smoothing=1.0)
+        u = nav.update([white, glass])
+        self.assertEqual(u.direction, "right")                  # the glass one, not the white one
+        self.assertTrue(u.message.startswith("I can see a glass door."))
+        nav = Navigator(resolve_target("door"), smoothing=1.0)
+        self.assertEqual(nav.update([white, glass]).phase, "guiding")   # any door
+
+    def test_session_labels_doors_with_their_kind(self):
+        frame, box = door_picture("wooden")
+        d = Detection("door", 0.9, box, (W, H))
+        GuideSession._annotate_doors(frame, [d])
+        self.assertEqual(d.extra["door"]["text"], "a brown wooden door")
+
+
+class TestDoorUpClose(unittest.TestCase):
+    """Found from far, but lost when very close: no longer 'lost'."""
+
+    def test_close_door_that_fills_the_view_counts_as_arrived(self):
+        nav = Navigator(TargetSpec("door", {"door"}), arrival_area=0.2, arrival_frames=3, smoothing=1.0)
+        nav.update([det("door", 0.5, 0.5, 0.3, 0.6)])           # big (0.18) and ahead
+        u = nav.update([])                                      # model loses it up close
+        self.assertEqual(u.phase, "guiding")
+        self.assertIn("right in front of you", u.message)
+        self.assertTrue(nav.wants_zoom_out())
+        nav.update([])
+        self.assertEqual(nav.update([]).phase, "arrived")
+
+    def test_far_door_that_disappears_is_still_searched(self):
+        nav = Navigator(TargetSpec("door", {"door"}), arrival_area=0.2, arrival_frames=3, smoothing=1.0)
+        nav.update([det("door", 0.5, 0.5, 0.05, 0.1)])          # small = far away
+        for _ in range(3):
+            u = nav.update([])
+        self.assertEqual(u.phase, "searching")
+        self.assertFalse(nav.arrived)
+
+    def test_door_seen_close_off_to_the_side_is_not_arrival(self):
+        nav = Navigator(TargetSpec("door", {"door"}), arrival_area=0.2, arrival_frames=2, smoothing=1.0)
+        nav.update([det("door", 0.95, 0.5, 0.1, 0.9)])
+        self.assertNotEqual(nav.update([]).phase, "arrived")
+
+    def test_target_label_accepted_at_lower_score(self):
+        from gigi.guide.detector import decode_yolo_output
+        labels = ["person", "door"]
+        out = np.zeros((1, 6, 2), np.float32)
+        out[0, :4, 0] = [320, 240, 100, 200]
+        out[0, 5, 0] = 0.25                                     # a weak door (close up)
+        out[0, :4, 1] = [100, 100, 50, 100]
+        out[0, 4, 1] = 0.25                                     # a weak person
+        plain = decode_yolo_output(out, labels, (640, 480), 1.0, (0, 0), 0.4)
+        self.assertEqual(plain, [])
+        focused = decode_yolo_output(out, labels, (640, 480), 1.0, (0, 0), 0.4, label_thresholds={"door": 0.2})
+        self.assertEqual([d.label for d in focused], ["door"])
+
+    def test_zoomed_out_second_look_maps_boxes_back(self):
+        from gigi.guide.detector import GuideDetector
+        det_ = GuideDetector.__new__(GuideDetector)
+        frame = np.zeros((480, 640, 3), np.uint8)
+        s = GuideDetector.ZOOM_SCALE
+        ox, oy = (640 - int(640 * s)) // 2, (480 - int(480 * s)) // 2
+        det_._detect_yolo = lambda img: [Detection("door", 0.5, (ox, oy, int(640 * s), int(480 * s)), (640, 480))]
+        det_.set_focus({"door"}, zoom_out=True)
+        found = det_._detect_zoomed_out(frame)
+        self.assertEqual(len(found), 1)
+        x, y, w, h = found[0].box
+        self.assertLessEqual(abs(x) + abs(y), 4)
+        self.assertGreaterEqual(w, 630)                         # the door fills the whole picture
+        self.assertTrue(found[0].extra.get("zoomed_out"))
+
+    def test_session_asks_detector_for_focus_while_guiding(self):
+        calls = []
+
+        class FocusDetector(FakeDetector):
+            def set_focus(self, labels=(), zoom_out=False):
+                calls.append((set(labels), zoom_out))
+        session, _ = make_session([[]])
+        session.detector = FocusDetector([[]])
+        session.state = "guiding"
+        session.navigator = Navigator(TargetSpec("door", {"door"}), arrival_area=0.2, arrival_frames=5,
+                                      smoothing=1.0)
+        session._focus_detector()
+        self.assertEqual(calls[-1], ({"door"}, False))          # lower score for the door
+        session.navigator.update([det("door", 0.5, 0.5, 0.3, 0.6)])
+        session.navigator.update([])                            # lost while close
+        session._focus_detector()
+        self.assertEqual(calls[-1], ({"door"}, True))           # + zoomed-out second look
+        session.state = "conversation"
+        session._focus_detector()
+        self.assertEqual(calls[-1], (set(), False))             # nothing special when not guiding
+        session.shutdown()
+
+
+class TestArrivalThenStop(unittest.TestCase):
+    """Once the door is reached: wait for the person, then stop guide mode."""
+
+    def arrive(self, replies):
+        frames = [[det("door", 0.5, 0.5, 0.5, 0.6)]] * 4
+        session, sio = make_session(frames, replies=replies)
+        session.start(target="door")
+        for _ in range(3):
+            session.step_perception_once()
+            session.tick()
+        self.assertEqual(session.state, "arrived")
+        return session, sio
+
+    def test_waits_and_asks(self):
+        from gigi.guide.session import ARRIVED_QUESTION
+        session, sio = self.arrive([])
+        self.assertIn(ARRIVED_QUESTION, sio.spoken)
+        for _ in range(4):
+            session.tick()                                       # no answer yet: keeps waiting
+        self.assertEqual(session.state, "arrived")
+        self.assertFalse(session._stop.is_set())
+        session.shutdown()
+
+    def test_yes_stops_guide_mode(self):
+        session, sio = self.arrive([])
+        sio.replies.append("yes")
+        session.tick()
+        self.assertIn("Okay. Stopping guide mode. Goodbye!", sio.spoken)
+        self.assertTrue(session._stop.is_set())
+        session.shutdown()
+
+    def test_no_goes_back_to_asking_where(self):
+        session, sio = self.arrive([])
+        sio.replies.append("no")
+        session.tick()
+        self.assertEqual(session.state, "conversation")
+        self.assertFalse(session._stop.is_set())
+        session.shutdown()
+
+    def test_new_destination_keeps_guiding(self):
+        session, sio = self.arrive([])
+        sio.replies.append("take me to the chair")
+        session.tick()
+        self.assertEqual(session.state, "guiding")
+        session.shutdown()
+
+
 class TestMinCenterGestures(unittest.TestCase):
     """Alert tap: right shoulder MIN -> CENTER. Greeting: left shoulder MIN -> CENTER."""
 
@@ -1878,7 +2097,7 @@ class TestSessionFlow(unittest.TestCase):
         session.tick()  # hears the request
         self.assertEqual(session.state, "guiding")
         self.run_ticks(session, 6)
-        self.assertEqual(session.state, "conversation")
+        self.assertEqual(session.state, "arrived")          # waits for the person's answer
         self.assertEqual(hand_kinds(session), ["pat"])
         self.assertTrue(any("We made it" in s for s in sio.spoken))
         self.assertTrue(any(s.startswith("Turn") for s in sio.spoken))

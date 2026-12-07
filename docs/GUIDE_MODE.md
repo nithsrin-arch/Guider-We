@@ -640,3 +640,33 @@ loudness** (`GUIDER_SPEAKER_VOLUME=0.5`). The AirPods are not affected.
   The same works for chair, exit, etc.
 * **Listening window: 10 s** (`listen_timeout`) to start talking; it then
   stops 1 s after you finish.
+
+## Doors: up close, kinds of doors, and stopping at the door
+
+**Up close.** A door that fills the camera picture loses its outline, and the
+model stops seeing it (tested: it called a close-up door a "book"). Now, while
+guiding:
+
+* the destination's label is accepted at a lower score (0.20 instead of 0.40);
+* when it disappears after being big and ahead, the detector takes a second,
+  **zoomed-out look** (the picture shrunk inside a grey border) – the same
+  close-up door is then found at 0.85;
+* if it is still not seen, the robot knows it was just in front of the person:
+  "The door is right in front of you. Take one small step forward." and
+  counts that toward arrival instead of saying "I lost the door".
+
+**Kinds of doors** (`src/gigi/guide/doors.py`, no extra model): double / single,
+open doorway, glass, brown wooden, white, metal, black, red, blue, green,
+yellow. The robot says what it sees ("I can see a white double door.") and you
+can ask for one: "take me to the glass door", "the brown door", "the double
+door", "open doorway". Test pictures of each kind are generated in
+`tests/test_guide_mode.py` (`door_picture`).
+
+**At the door.** After the pat the robot asks: "Do you want me to stop guide
+mode? Say yes to stop, or tell me where to go next." and waits (it asks again
+every few listening windows, but never gives up on its own):
+
+* "yes" / "stop" / "thank you" → "Okay. Stopping guide mode. Goodbye!" – guide
+  mode ends and the robot goes back to Guider-We;
+* "no" → "Where should I take you next?";
+* a new place ("take me to the chair") → guides there.

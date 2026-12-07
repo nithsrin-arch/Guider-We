@@ -204,6 +204,7 @@ def decode_yolo_output(
     pad: tuple[int, int],
     conf_threshold: float = 0.4,
     nms_threshold: float = 0.45,
+    label_thresholds: dict[str, float] | None = None,
 ) -> list[Detection]:
     """Decode a YOLOv8/YOLO11/YOLO-World head ``(1, 4+nc, N)`` into detections.
 
@@ -226,7 +227,15 @@ def decode_yolo_output(
     scores_all = out[:, 4:]
     class_ids = scores_all.argmax(axis=1)
     confs = scores_all[np.arange(len(out)), class_ids]
-    mask = confs >= conf_threshold
+    if label_thresholds:
+        # Per-class thresholds (e.g. the destination is accepted at a lower score).
+        per_class = np.full(len(labels), float(conf_threshold), dtype=np.float32)
+        for i, name in enumerate(labels):
+            if name in label_thresholds:
+                per_class[i] = float(label_thresholds[name])
+        mask = confs >= per_class[np.clip(class_ids, 0, len(labels) - 1)]
+    else:
+        mask = confs >= conf_threshold
     if not np.any(mask):
         return []
     rows, class_ids, confs = out[mask], class_ids[mask], confs[mask]
@@ -480,6 +489,18 @@ class GuideDetector:
             "has_stop_sign": "stop sign" in self.labels,
         }
 
+    # Destination focus (set by the guide session): the destination's labels are
+    # accepted at a lower score, and when it is lost up close a second,
+    # zoomed-out look is taken (a door filling the picture is hard to see).
+    focus_labels: frozenset = frozenset()
+    focus_conf: float = 0.20
+    zoom_out: bool = False
+    ZOOM_SCALE = 0.6
+
+    def set_focus(self, labels: Any = (), zoom_out: bool = False) -> None:
+        self.focus_labels = frozenset(labels or ())
+        self.zoom_out = bool(zoom_out) and bool(self.focus_labels)
+
     def detect(self, frame: np.ndarray | None) -> list[Detection]:
         if frame is None:
             return []
@@ -488,10 +509,39 @@ class GuideDetector:
             if self.has_model:
                 try:
                     results.extend(self._detect_yolo(frame))
+                    if self.zoom_out and not any(d.label in self.focus_labels for d in results):
+                        results.extend(self._detect_zoomed_out(frame))
                 except Exception as exc:
                     logger.error("YOLO inference failed: %s", exc)
         results.extend(self.detect_markers(frame))
         return results
+
+    def _detect_zoomed_out(self, frame: np.ndarray) -> list[Detection]:
+        """Look again with the picture shrunk in the middle of a grey canvas.
+
+        Very close, a door fills (and overflows) the picture, so the model no
+        longer sees its outline. Shrinking the picture shows it whole again.
+        """
+        if cv2 is None:
+            return []
+        h, w = frame.shape[:2]
+        s = self.ZOOM_SCALE
+        nw, nh = max(1, int(w * s)), max(1, int(h * s))
+        ox, oy = (w - nw) // 2, (h - nh) // 2
+        canvas = np.full_like(frame, 114)
+        canvas[oy:oy + nh, ox:ox + nw] = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
+        found = []
+        for d in self._detect_yolo(canvas):
+            if d.label not in self.focus_labels:
+                continue
+            x, y, bw, bh = d.box
+            x0, y0 = max(0.0, (x - ox) / s), max(0.0, (y - oy) / s)
+            x1, y1 = min(float(w), (x + bw - ox) / s), min(float(h), (y + bh - oy) / s)
+            if x1 - x0 < 4 or y1 - y0 < 4:
+                continue
+            found.append(Detection(d.label, d.confidence, (int(x0), int(y0), int(x1 - x0), int(y1 - y0)), (w, h),
+                                   source=d.source, extra={**d.extra, "zoomed_out": True}))
+        return found
 
     def _detect_yolo(self, frame: np.ndarray) -> list[Detection]:
         h, w = frame.shape[:2]
@@ -510,8 +560,10 @@ class GuideDetector:
             else:
                 self._net.setInput(blob)
                 output = self._net.forward()
+        thresholds = {name: min(self.conf_threshold, self.focus_conf) for name in self.focus_labels}
         return decode_yolo_output(
-            output, self.labels, (w, h), scale, pad, self.conf_threshold, self.nms_threshold
+            output, self.labels, (w, h), scale, pad, self.conf_threshold, self.nms_threshold,
+            label_thresholds=thresholds or None,
         )
 
     def detect_markers(self, frame: np.ndarray) -> list[Detection]:

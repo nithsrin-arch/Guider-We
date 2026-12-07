@@ -31,6 +31,7 @@ import f23 from '../../../src/gigi/guide/persona.py?raw';
 import f24 from '../../../src/gigi/core/robot.py?raw';
 import f25 from '../../../src/gigi/activities/alive_mode/alive_mode.py?raw';
 import f26 from '../../../src/gigi/perception/vision.py?raw';
+import f27 from '../../../src/gigi/guide/doors.py?raw';
 
 // Eyes-only "guider" face frames (binary PNGs: sent as bytes, never as text).
 import g1 from '../../../Assets/face/guider face.001.png?url';
@@ -86,5 +87,6 @@ export const ROBOT_UPDATE_FILES: RobotFile[] = [
   { path: 'src/gigi/core/robot.py', content: f24 },
   { path: 'src/gigi/activities/alive_mode/alive_mode.py', content: f25 },
   { path: 'src/gigi/perception/vision.py', content: f26 },
+  { path: 'src/gigi/guide/doors.py', content: f27 },
   ...FACE_FRAMES.map((url, i) => ({ path: `Assets/face/guider face.${String(i + 1).padStart(3, '0')}.png`, url })),
 ];
