@@ -73,9 +73,9 @@ def limit_power(cpus: str | None = None, threads: int = 2) -> set[int] | None:
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "CT2_INTRA_THREADS",
                 "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(var, str(threads))
-    # Robot speaker at half loudness: the amplifier's current peaks while
-    # talking were the last thing logged before the robot switched off.
-    os.environ.setdefault("GUIDER_SPEAKER_VOLUME", "0.5")
+    # Robot speaker at a third of full loudness: the amplifier's current
+    # peaks while talking were the last thing logged before every power-off.
+    os.environ.setdefault("GUIDER_SPEAKER_VOLUME", "0.35")
     spec = (cpus if cpus is not None else os.environ.get("GUIDER_CPUS", "")).strip().lower()
     if spec == "all" or not hasattr(os, "sched_setaffinity"):
         return None
@@ -745,6 +745,9 @@ class GuideSession:
         self._deferred: "queue.Queue[dict[str, Any]]" = queue.Queue()
         self._control_lock = threading.Lock()
         self._say_lock = threading.RLock()
+        # Set while the robot talks: the camera detector pauses so the CPU/NPU
+        # and the speaker amplifier never draw their peak current together.
+        self._speaking = threading.Event()
         self._last_listen_end = 0.0
         self.persona = "f"
         self._persona_chosen = False
@@ -762,7 +765,11 @@ class GuideSession:
             self.last_said = text
             self._last_speak = time.time()
             self.reporter.emit("said", text=text)
-            self.io.say(text)
+            self._speaking.set()
+            try:
+                self.io.say(text)
+            finally:
+                self._speaking.clear()
 
     def say_now(self, text: str, background: bool = True) -> None:
         """Speak at once, even while the main loop is listening (warnings).
@@ -943,6 +950,9 @@ class GuideSession:
         last = time.time()
         while not self._stop.is_set():
             start = time.time()
+            if self._speaking.is_set() and getattr(self.cfg, "pause_vision_while_speaking", True):
+                self._stop.wait(0.1)              # low power: no detection while the speaker plays
+                continue
             frame = self.io.get_frame()
             self._maybe_send_frame(frame, start)
             if frame is not None and self._frame_unchanged(frame, start):

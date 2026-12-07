@@ -2282,3 +2282,41 @@ class TestTwoDoorsOfflineAndSuccess(unittest.TestCase):
         path = sounds.success_wav(os.path.join(_TMP, "chime.wav"))
         self.assertTrue(1.0 > sounds.duration(path) > 0.5)
         self.assertGreater(int(np.abs(sounds.success_samples()).max()), 5000)
+
+
+class TestQuietWhileSpeaking(unittest.TestCase):
+    def test_detector_rests_while_the_robot_talks(self):
+        import time as _t
+        session, sio = make_session([[]], fps=50.0, idle_fps=50.0, skip_static_frames=False)
+        talking = threading.Event()
+        counts = {}
+
+        def slow_say(text):
+            sio.spoken.append(text)
+            if text == "long sentence":
+                talking.set()
+                before = session.detector.i
+                _t.sleep(0.4)
+                counts["during"] = session.detector.i - before
+
+        sio.say = slow_say
+        session.start()
+        _t.sleep(0.2)
+        session.say("long sentence")
+        self.assertTrue(talking.is_set())
+        self.assertLessEqual(counts["during"], 1)            # at most the frame already in progress
+        before = session.detector.i
+        _t.sleep(0.3)
+        self.assertGreater(session.detector.i - before, 2)   # detection runs again afterwards
+        session.shutdown()
+
+    def test_default_speaker_volume_is_lower(self):
+        from gigi.guide.session import limit_power
+        saved = os.environ.pop("GUIDER_SPEAKER_VOLUME", None)
+        try:
+            limit_power("all")
+            self.assertEqual(os.environ["GUIDER_SPEAKER_VOLUME"], "0.35")
+        finally:
+            os.environ.pop("GUIDER_SPEAKER_VOLUME", None)
+            if saved is not None:
+                os.environ["GUIDER_SPEAKER_VOLUME"] = saved
