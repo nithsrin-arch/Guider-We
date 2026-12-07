@@ -605,8 +605,8 @@ Switch the arm off to test (or for a demo without motors):
 ### Speaker loudness (power)
 
 The log showed the robot switching off while it was talking (normal
-temperature, low load), so Guide Mode plays the robot speaker at **half
-loudness** (`GUIDER_SPEAKER_VOLUME=0.5`). The AirPods are not affected.
+temperature, low load), so Guide Mode plays the robot speaker at **35 %
+loudness** (`GUIDER_SPEAKER_VOLUME=0.35`). The AirPods are not affected.
 
     echo 0.3 > ~/Code/gigi/data/guide/speaker_volume   # quieter (0.0-1.0)
     rm ~/Code/gigi/data/guide/speaker_volume           # back to the default
@@ -697,3 +697,12 @@ with **"Stop! Stop! Stop!"** through the speaker (and the AirPods); the
 *🚨 Stop warning* button and "help" are voice only too. The arrival pat and
 the *✋ Test tap* button (arm test) are unchanged; switch the whole arm off
 with `touch ~/Code/gigi/data/guide/arm_off` if the pat causes problems too.
+
+### Camera rests while the robot talks
+
+The power log of a shut-down (temperature 71 °C, load 1.9, no arm movement)
+ended while the robot was speaking during guiding. To keep the speaker
+amplifier and the detector from drawing their peak current together, the
+detector pauses for the length of every sentence (`pause_vision_while_speaking`,
+on by default) and the robot speaker default is 35 %. The AirPods are not
+affected. If it still switches off, the power supply is too weak (see above).

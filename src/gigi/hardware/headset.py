@@ -735,7 +735,7 @@ def force_robot_speaker(seconds: float = 8.0) -> None:
 def robot_speaker_volume(headset_playing: bool = False) -> float:
     """Robot speaker loudness 0.0-1.0 (1.0 = as before).
 
-    ``GUIDER_SPEAKER_VOLUME`` (Guide Mode sets 0.5 by default) or the number in
+    ``GUIDER_SPEAKER_VOLUME`` (Guide Mode sets 0.35 by default) or the number in
     ``data/guide/speaker_volume``. The file ``data/guide/speaker_off`` silences
     the robot speaker while the AirPods play the speech (AirPods only).
     """

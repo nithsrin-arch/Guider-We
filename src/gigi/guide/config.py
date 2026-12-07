@@ -89,6 +89,7 @@ class GuideConfig:
     idle_fps: float = 0.5                # ... while talking / paused / waiting
     hot_celsius: float = 70.0            # CPU hotter than this: detect at half speed
     very_hot_celsius: float = 80.0       # ... hotter than this: one detection every 3 s
+    pause_vision_while_speaking: bool = True   # detector rests while the speaker plays (power peaks)
     model_threads: int = 2               # CPU threads for the detector (fewer = less current)
     skip_static_frames: bool = True      # no inference when the camera view has not changed
     static_threshold: float = 4.0        # mean pixel change (0-255) below which a frame is "unchanged"
