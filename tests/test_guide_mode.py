@@ -1153,6 +1153,42 @@ class TestDemoFixes(unittest.TestCase):
         self.assertIn("limit_power()", src)
 
 
+class TestPowerDiagnosis(unittest.TestCase):
+    def test_arm_can_be_switched_off(self):
+        from gigi.guide.feedback import arm_disabled, arm_flag_path
+        d = tempfile.mkdtemp()
+        old = os.environ.get("GIGI_GUIDE_DIR")
+        os.environ["GIGI_GUIDE_DIR"] = d
+        try:
+            mv = TestMinCenterGestures.Mv()
+            self.assertFalse(arm_disabled())
+            open(arm_flag_path(), "w").close()
+            self.assertTrue(arm_disabled())
+            HandFeedback(mv, "right_elbow").tap(wait=True)
+            self.assertEqual(mv.seqs, [])                        # no motor moved
+        finally:
+            if old is None:
+                os.environ.pop("GIGI_GUIDE_DIR", None)
+            else:
+                os.environ["GIGI_GUIDE_DIR"] = old
+
+    def test_power_log_records_actions(self):
+        from gigi.guide.session import PowerLog
+        path = os.path.join(tempfile.mkdtemp(), "p.log")
+        log = PowerLog(path)
+        PowerLog.ACTIVE = log
+        try:
+            PowerLog.note("tap", {"detail": "right_shoulder"})
+            PowerLog.note("said", {"text": "Entered guide mode."})
+            PowerLog.note("frame", {"x": 1})                     # not logged
+        finally:
+            PowerLog.ACTIVE = None
+        text = open(path).read()
+        self.assertIn("tap: right_shoulder", text)
+        self.assertIn("said: Entered guide mode.", text)
+        self.assertNotIn("frame", text)
+
+
 class TestMinCenterGestures(unittest.TestCase):
     """Alert tap: right shoulder MIN -> CENTER. Greeting: left shoulder MIN -> CENTER."""
 

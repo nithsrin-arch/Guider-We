@@ -585,3 +585,18 @@ Guide Mode now limits its own peak power:
 
 Misheard requests such as "takement to the door" are now understood: any
 known place in the sentence means "take me there".
+
+### Reading `guide_power.log`
+
+Every 3 s: temperature and load. Between those lines, each action is logged
+as it happens (`said:`, `heard:`, `tap:`, `pat:`, `state:`, `hazard:`), so the
+last line before a power-off shows what the robot was doing. If the temperature
+is normal (< 80 °C) and the load low (< 2), the CPU is not the cause: it is the
+power supply, usually a current spike from the servos or the speaker.
+
+Switch the arm off to test (or for a demo without motors):
+
+    touch ~/Code/gigi/data/guide/arm_off      # arm off
+    rm ~/Code/gigi/data/guide/arm_off         # arm on again
+
+(or set `GUIDER_ARM=off` in the robot service environment).

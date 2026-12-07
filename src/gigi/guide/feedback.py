@@ -22,6 +22,7 @@ so the voice warnings still work.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from typing import Any, Callable
@@ -76,6 +77,28 @@ def pat_sequence(joint: str = "right_elbow", count: int = 3, lift_joint: str | N
     return seq
 
 
+def arm_flag_path() -> str:
+    base = os.environ.get("GIGI_GUIDE_DIR")
+    if not base:
+        try:
+            from gigi.core.config import DATA_DIR
+
+            base = os.path.join(str(DATA_DIR), "guide")
+        except Exception:
+            base = "data/guide"
+    return os.path.join(base, "arm_off")
+
+
+def arm_disabled() -> bool:
+    """True if the arm is switched off: ``GUIDER_ARM=off`` or the file ``data/guide/arm_off`` exists."""
+    if os.environ.get("GUIDER_ARM", "on").strip().lower() in ("off", "0", "no", "false"):
+        return True
+    try:
+        return os.path.exists(arm_flag_path())
+    except Exception:
+        return False
+
+
 class HandFeedback:
     """Pats and taps with one calibrated arm, in a background thread."""
 
@@ -89,6 +112,8 @@ class HandFeedback:
 
     @property
     def available(self) -> bool:
+        if arm_disabled():
+            return False                     # arm switched off (power test / demo without motors)
         mv = self.movement
         return mv is not None and getattr(mv, "is_calibrated", True) is not False and hasattr(mv, "move_sequence")
 

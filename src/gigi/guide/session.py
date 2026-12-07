@@ -106,7 +106,19 @@ class PowerLog:
     show whether the robot was hot or busy just before it died.
     """
 
-    def __init__(self, path: str | None = None, interval: float = 10.0) -> None:
+    ACTIVE: "PowerLog | None" = None
+    NOTE_KINDS = {"said", "heard", "state", "tap", "pat", "hazard", "listening", "arrived", "decision"}
+
+    @classmethod
+    def note(cls, kind: str, fields: dict[str, Any]) -> None:
+        """Log a robot action (speech, arm tap, state...) with the temperature."""
+        log = cls.ACTIVE
+        if log is None or kind not in cls.NOTE_KINDS:
+            return
+        detail = fields.get("text") or fields.get("state") or fields.get("detail") or fields.get("label") or ""
+        log.write(f"  {kind}: {str(detail)[:80]}")
+
+    def __init__(self, path: str | None = None, interval: float = 3.0) -> None:
         if path is None:
             root = Path(__file__).resolve().parents[3]
             path = str(root / "Logs" / "guide_power.log")
@@ -124,17 +136,20 @@ class PowerLog:
         return (f"{time.strftime('%Y-%m-%d %H:%M:%S')} temp={temp if temp is not None else '?'}C "
                 f"load={load}")
 
-    def write(self) -> None:
+    def write(self, extra: str = "") -> None:
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             with open(self.path, "a") as fh:
-                fh.write(self.line() + "\n")
+                fh.write(self.line() + extra + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
         except OSError:
             pass
 
     def start(self) -> "PowerLog":
+        PowerLog.ACTIVE = self
+        self.write("  guide mode started")
+
         def _loop() -> None:
             while not self._stop.is_set():
                 self.write()
@@ -592,6 +607,13 @@ class GuideSession:
         self.cfg = cfg or load_guide_config()
         self.detector = detector if detector is not None else GuideDetector.from_config(self.cfg)
         self.reporter = reporter or EventReporter()
+        _emit = self.reporter.emit
+
+        def _emit_and_log(kind: str, **fields: Any) -> Any:
+            PowerLog.note(kind, fields)            # what the robot was doing, kept on disk
+            return _emit(kind, **fields)
+
+        self.reporter.emit = _emit_and_log  # type: ignore[method-assign]
         self.control = control
         self.dialogue = GuideDialogue(self.cfg.use_llm)
         self.mirror = str(self.cfg.camera_facing).lower() == "user"
