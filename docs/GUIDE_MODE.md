@@ -575,8 +575,9 @@ sure the calibrated MIN/MAX are not past the arm's mechanical limits.
 
 Guide Mode now limits its own peak power:
 
-* It runs on the 4 low-power cores + 2 of the 4 fast cores of the RK3588
-  (`GUIDER_CPUS=all` turns this off; `GUIDER_CPUS=0-3` is the most frugal),
+* It runs only on the 4 low-power cores of the RK3588 (default
+  `GUIDER_CPUS=0-3`; `GUIDER_CPUS=0-5` adds 2 fast cores, `GUIDER_CPUS=all`
+  turns this off),
   and every math library uses at most 2 threads.
 * `Logs/guide_power.log` gets the CPU temperature and load every 10 s, written
   straight to disk. After a sudden power-off, look at its last lines:
@@ -585,3 +586,18 @@ Guide Mode now limits its own peak power:
 
 Misheard requests such as "takement to the door" are now understood: any
 known place in the sentence means "take me there".
+
+### Reading `guide_power.log`
+
+Every 3 s: temperature and load. Between those lines, each action is logged
+as it happens (`said:`, `heard:`, `tap:`, `pat:`, `state:`, `hazard:`), so the
+last line before a power-off shows what the robot was doing. If the temperature
+is normal (< 80 °C) and the load low (< 2), the CPU is not the cause: it is the
+power supply, usually a current spike from the servos or the speaker.
+
+Switch the arm off to test (or for a demo without motors):
+
+    touch ~/Code/gigi/data/guide/arm_off      # arm off
+    rm ~/Code/gigi/data/guide/arm_off         # arm on again
+
+(or set `GUIDER_ARM=off` in the robot service environment).
