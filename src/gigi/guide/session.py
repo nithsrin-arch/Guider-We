@@ -55,6 +55,7 @@ from gigi.guide.dialogue import (ROBOT_NAME, TURN_PROMPT, YES_NO_PROMPT, GuideDi
                                  parse_decision, parse_intent, parse_turn)
 
 TURN_HOLD_SECONDS = 20.0
+ARRIVED_QUESTION = "Do you want me to stop guide mode? Say yes to stop, or tell me where to go next."
 
 _temp_cache: list[float] = [0.0, -1.0]   # [time read, value]
 
@@ -904,7 +905,9 @@ class GuideSession:
                 self.skipped_frames += 1
                 self._stop.wait(self._period())
                 continue
+            self._focus_detector()
             dets = self.detector.detect(frame) if frame is not None else []
+            self._annotate_doors(frame, dets)
             if frame is not None:
                 self._remember_frame(frame, start)
             self._update_gaze(dets)
@@ -922,10 +925,40 @@ class GuideSession:
                     self._hazard_q.put(hz)
             self._stop.wait(max(0.0, self._period() - (time.time() - start)))
 
+    def _focus_detector(self) -> None:
+        """Destination labels at a lower score; zoomed-out look when it was lost up close."""
+        set_focus = getattr(self.detector, "set_focus", None)
+        if not callable(set_focus):
+            return
+        nav = self.navigator
+        try:
+            if nav is None or self.state != "guiding":
+                set_focus((), False)
+            else:
+                set_focus(nav.target.labels, nav.wants_zoom_out())
+        except Exception as exc:
+            logger.debug("Detector focus failed: %s", exc)
+
+    @staticmethod
+    def _annotate_doors(frame: Any, dets: Sequence[Detection]) -> None:
+        """Add the kind of door (glass / wooden / double / open...) to each door detection."""
+        if frame is None:
+            return
+        for d in dets:
+            if d.label == "door" and isinstance(d.extra, dict) and "door" not in d.extra:
+                try:
+                    from gigi.guide.doors import classify_door
+
+                    d.extra["door"] = classify_door(frame, d.box)
+                except Exception as exc:
+                    logger.debug("Door type failed: %s", exc)
+
     def step_perception_once(self) -> None:
         """Synchronous single perception step (used by tests)."""
         frame = self.io.get_frame()
+        self._focus_detector()
         dets = self.detector.detect(frame)
+        self._annotate_doors(frame, dets)
         with self._dets_lock:
             self._detections = dets
             self._det_seq += 1
@@ -1316,8 +1349,38 @@ class GuideSession:
         self.say(self.dialogue.arrived(self.target_name))
         self.navigator = None
         self._back_to_original_model()
-        self.say("Where would you like to go next?")
-        self.set_state("conversation")
+        # Wait for the person: stop guide mode, or go somewhere else.
+        self._arrived_empty = 0
+        self.say(ARRIVED_QUESTION)
+
+    def tick_arrived(self) -> None:
+        """After arriving: wait for the person's answer, then stop guide mode (or guide on)."""
+        text = self.hear(self.cfg.listen_timeout)
+        if not text:
+            self._arrived_empty = getattr(self, "_arrived_empty", 0) + 1
+            if self._arrived_empty % 3 == 0 and getattr(self.io, "hearing_available", True):
+                self.say(ARRIVED_QUESTION)          # still waiting: ask again, never give up on its own
+            return
+        intent = parse_intent(text)
+        if intent.name == "navigate" and intent.target:
+            self.handle_intent(intent)              # "take me to the chair" = keep guiding
+            return
+        if intent.name == "help":
+            self.handle_intent(intent)
+            return
+        answer = parse_decision(text)
+        if answer == "yes" or intent.name in ("quit", "stop", "thanks") or "stop" in text.lower():
+            self.say("Okay. Stopping guide mode. Goodbye!")
+            self.reporter.emit("guide_finished", target=self.target_name)
+            self.set_state("stopped")
+            self._stop.set()                        # the session ends; the robot goes back to Guider-We
+            return
+        if answer == "no":
+            self.target_name = ""
+            self.say("Okay. Where should I take you next?")
+            self.set_state("conversation")
+            return
+        self.say(ARRIVED_QUESTION)
 
     # -- lifecycle ----------------------------------------------------------------------
     def start(self, target: str | None = None) -> None:
@@ -1395,7 +1458,9 @@ class GuideSession:
             self.tick_guiding()
         elif self.state == "paused":
             self.tick_paused()
-        elif self.state in ("conversation", "arrived"):
+        elif self.state == "arrived":
+            self.tick_arrived()
+        elif self.state == "conversation":
             self.tick_conversation()
         self.publish()
 

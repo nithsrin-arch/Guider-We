@@ -53,14 +53,21 @@ class TargetSpec:
     name: str
     labels: set[str] = field(default_factory=set)
     marker: int | None = None
+    kind: dict[str, str] = field(default_factory=dict)   # door type asked for: {"material": "glass"}
 
     def matches(self, det: Detection) -> bool:
         if self.marker is not None and det.source == "aruco":
             return det.extra.get("id") == self.marker
-        return det.label in self.labels
+        if det.label not in self.labels:
+            return False
+        if self.kind and det.label == "door":
+            from gigi.guide.doors import matches_kind
+
+            return matches_kind(det.extra.get("door"), self.kind)
+        return True
 
     def to_dict(self) -> dict[str, Any]:
-        return {"name": self.name, "labels": sorted(self.labels), "marker": self.marker}
+        return {"name": self.name, "labels": sorted(self.labels), "marker": self.marker, "kind": dict(self.kind)}
 
 
 def resolve_target(name: str, places: dict[str, Any] | None = None,
@@ -87,6 +94,13 @@ def resolve_target(name: str, places: dict[str, Any] | None = None,
         digits = "".join(ch for ch in key if ch.isdigit())
         if digits:
             return TargetSpec(key, marker=int(digits))
+    if re.search(r"\b(door|doors|doorway)\b", key) and key not in SYNONYMS:
+        # A particular kind of door: "glass door", "white double door", "open doorway".
+        from gigi.guide.doors import kind_name, parse_door_kind
+
+        wanted = parse_door_kind(key)
+        if wanted:
+            return TargetSpec(kind_name(wanted), labels={"door"}, kind=wanted)
     if key in SYNONYMS:
         return TargetSpec(key, labels=set(SYNONYMS[key]))
     if key.endswith("s") and key[:-1] in SYNONYMS:
@@ -219,6 +233,17 @@ class Navigator:
         self._ever_seen = False
         self._last_key: tuple[str, str, str] | None = None
         self.arrived = False
+        self.close_hold_frames = 8          # "too close to see" is trusted for this many frames
+
+    def was_close(self) -> bool:
+        """The target was last seen big and roughly ahead (it may now fill the whole picture)."""
+        return (self._area is not None and self._offset is not None
+                and self._area >= self.arrival_area * 0.5
+                and abs(self._offset) <= self.center_tolerance * 2.5)
+
+    def wants_zoom_out(self) -> bool:
+        """Ask the detector for a zoomed-out second look (target lost while close)."""
+        return self._missing >= 1 and self.was_close()
 
     @classmethod
     def from_config(cls, target: TargetSpec, cfg: Any) -> "Navigator":
@@ -252,6 +277,25 @@ class Navigator:
 
     def update(self, detections: Sequence[Detection]) -> GuidanceUpdate:
         det = self._pick(detections)
+        if det is None and self.was_close() and self._missing < self.close_hold_frames:
+            # Very close the target fills (and overflows) the picture, so the
+            # model stops seeing it. It was just big and ahead: it is right in
+            # front of the person - keep counting toward arrival, not "lost".
+            self._missing += 1
+            self._close_count += 1
+            if self._close_count >= self.arrival_frames:
+                self.arrived = True
+                key = ("arrived", "", "")
+                changed = key != self._last_key
+                self._last_key = key
+                return GuidanceUpdate("arrived", "straight", "near", f"You have reached the {self.target.name}!",
+                                      self._offset or 0.0, self._area or 0.0, changed, self.target.to_dict())
+            key = ("guiding", "straight", "very close")
+            changed = key != self._last_key
+            self._last_key = key
+            msg = f"The {self.target.name} is right in front of you. Take one small step forward."
+            return GuidanceUpdate("guiding", "straight", "near", msg, self._offset or 0.0, self._area or 0.0,
+                                  changed, self.target.to_dict(), 1, 0.5, msg)
         if det is None:
             self._missing += 1
             self._close_count = 0
@@ -308,7 +352,9 @@ class Navigator:
         else:
             msg, short = self._step_directions(name, direction, side, steps)
         if first_sight:
-            msg = f"I can see the {name}. {msg}"
+            door = det.extra.get("door") if isinstance(det.extra, dict) else None
+            seen = door.get("text") if isinstance(door, dict) and door.get("text") else f"the {name}"
+            msg = f"I can see {seen}. {msg}"
         key = ("guiding", direction, distance if steps is None else str(step_bucket(steps)))
         changed = key != self._last_key
         self._last_key = key

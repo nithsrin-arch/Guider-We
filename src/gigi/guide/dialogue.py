@@ -198,6 +198,12 @@ def find_place(text: str) -> str | None:
         if name in ("sign",):
             continue
         if re.search(rf"\b{re.escape(name)}s?\b", t):
+            if name in ("door", "doorway"):
+                from gigi.guide.doors import kind_name, parse_door_kind
+
+                wanted = parse_door_kind(t)          # "the glass door" -> "glass door"
+                if wanted:
+                    return kind_name(wanted)
             return name
     # Near misses of one-word places ("doore", "chiar"): close spelling counts.
     singles = [n for n in SYNONYMS if " " not in n and len(n) >= 4 and n != "sign"]
