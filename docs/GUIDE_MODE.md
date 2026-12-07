@@ -575,9 +575,9 @@ sure the calibrated MIN/MAX are not past the arm's mechanical limits.
 
 Guide Mode now limits its own peak power:
 
-* It runs only on the 4 low-power cores of the RK3588 (default
-  `GUIDER_CPUS=0-3`; `GUIDER_CPUS=0-5` adds 2 fast cores, `GUIDER_CPUS=all`
-  turns this off),
+* It runs at **medium power**: the 4 low-power cores + 2 of the 4 fast cores
+  of the RK3588 (default `GUIDER_CPUS=0-5`; `GUIDER_CPUS=0-3` = low power,
+  `GUIDER_CPUS=all` = full power),
   and every math library uses at most 2 threads.
 * `Logs/guide_power.log` gets the CPU temperature and load every 10 s, written
   straight to disk. After a sudden power-off, look at its last lines:
@@ -611,3 +611,18 @@ loudness** (`GUIDER_SPEAKER_VOLUME=0.5`). The AirPods are not affected.
     echo 0.3 > ~/Code/gigi/data/guide/speaker_volume   # quieter (0.0-1.0)
     rm ~/Code/gigi/data/guide/speaker_volume           # back to the default
     touch ~/Code/gigi/data/guide/speaker_off           # robot speaker silent while the AirPods play
+
+## No freeze after a warning; app requests handled at once
+
+* All speech now comes from guide mode's main thread. Warnings found by the
+  camera (and the app's *Stop warning*) cut the current listening window short
+  and are said straight away; before, a second thread spoke while the main
+  thread was listening, which could freeze guide mode (it stopped asking
+  "Where should I take you?" and ignored the app).
+* Before a destination is chosen, obstacles such as a couch are not announced
+  (only emergencies are). After a warning in that state the robot asks
+  "Where should I take you?" again.
+* Typed text, a destination chip or YES/NO from the app interrupts listening,
+  so the robot reacts at once instead of after the 18 s window.
+* Start-up values: arrival size **0.20**, "straight" tolerance **0.20**,
+  repeat every **4 s**.

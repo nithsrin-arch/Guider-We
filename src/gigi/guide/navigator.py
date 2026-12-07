@@ -199,7 +199,7 @@ class GuidanceUpdate:
 class Navigator:
     """Smoothed, hysteresis-protected guidance toward one :class:`TargetSpec`."""
 
-    def __init__(self, target: TargetSpec, center_tolerance: float = 0.15, arrival_area: float = 0.16,
+    def __init__(self, target: TargetSpec, center_tolerance: float = 0.20, arrival_area: float = 0.20,
                  arrival_frames: int = 4, lost_frames: int = 15, mirror: bool = False,
                  smoothing: float = 0.5, hfov_deg: float = 66.0, step_length: float = 0.7) -> None:
         self.target = target

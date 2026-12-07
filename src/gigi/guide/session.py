@@ -64,9 +64,10 @@ def limit_power(cpus: str | None = None, threads: int = 2) -> set[int] | None:
 
     * Few threads for every math library (ONNX, OpenMP, BLAS, CTranslate2).
     * On the Orange Pi's 8-core RK3588 the process (and everything it starts)
-      runs only on the 4 low-power A55 cores (0-3, the default ``GUIDER_CPUS=0-3``),
-      so the power-hungry A76 cores are never used by Guide Mode.
-      ``GUIDER_CPUS=0-5`` adds 2 fast cores, ``GUIDER_CPUS=all`` turns this off.
+      runs on "medium power": the 4 low-power A55 cores plus 2 of the 4 fast
+      A76 cores (default ``GUIDER_CPUS=0-5``), so the big cores can never all
+      run flat out at once. ``GUIDER_CPUS=0-3`` = low power (A55 only),
+      ``GUIDER_CPUS=all`` = full power.
     """
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "CT2_INTRA_THREADS",
                 "NUMEXPR_NUM_THREADS"):
@@ -87,7 +88,7 @@ def limit_power(cpus: str | None = None, threads: int = 2) -> set[int] | None:
             elif part.strip():
                 chosen.add(int(part))
     elif total == 8:
-        chosen = {0, 1, 2, 3}             # GUIDER_CPUS=0-3: low-power cores only
+        chosen = {0, 1, 2, 3, 4, 5}       # medium power (GUIDER_CPUS=0-5): 4 low-power + 2 fast cores
     else:
         return None
     chosen = {c for c in chosen if 0 <= c < max(total, 1)}
@@ -450,11 +451,43 @@ class GigiRobotIO(GuideIO):
             logger.warning("Could not switch hearing on for the AirPods: %s", exc)
             return None
 
+    def interrupt_listen(self) -> None:
+        """Stop the current listening window now (a warning or an app request is waiting)."""
+        self._interrupt = True
+        ev = getattr(self, "_listen_stop", None)
+        if ev is not None:
+            ev.set()
+
+    def _capture_stop_event(self, hearing: Any) -> None:
+        """Remember the stop event of each listening window, so it can be cut short."""
+        if getattr(hearing, "_guide_capture", False):
+            return
+        original = hearing.hearing_thread
+
+        def hearing_thread(stop_event: Any = None) -> Any:
+            if stop_event is None:
+                stop_event = threading.Event()
+            self._listen_stop = stop_event
+            if getattr(self, "_interrupt", False):
+                stop_event.set()
+            return original(stop_event=stop_event)
+
+        hearing.hearing_thread = hearing_thread
+        hearing._guide_capture = True
+
     def listen(self, timeout: float) -> str:
         hearing = getattr(self.robot, "hearing", None) or self._enable_headset_hearing()
         if not hearing:
             time.sleep(min(timeout, 1.0))
             return ""
+        try:
+            self._capture_stop_event(hearing)
+        except Exception as exc:
+            logger.warning("Listening cannot be interrupted: %s", exc)
+        if getattr(self, "_interrupt", False):
+            self._interrupt = False
+            return ""                             # something is waiting: let the main loop handle it
+        self._interrupt = False
         previous_silence = getattr(hearing, "silence_duration", None)
         try:
             hearing.texts = []
@@ -469,6 +502,8 @@ class GigiRobotIO(GuideIO):
             logger.error("Listening failed: %s", exc)
             return ""
         finally:
+            self._listen_stop = None
+            self._interrupt = False
             if previous_silence is not None:
                 hearing.silence_duration = previous_silence
 
@@ -633,6 +668,8 @@ class GuideSession:
         self.last_heard = ""
         self.last_said = ""
         self.pending_text: list[str] = []
+        self._urgent: "queue.Queue[str]" = queue.Queue()
+        self._reask = False
         self._last_speak = 0.0
         self._empty_listens = 0
         self._stop = threading.Event()
@@ -680,11 +717,36 @@ class GuideSession:
             self.io.say(text)
 
     def say_now(self, text: str, background: bool = True) -> None:
-        """Speak at once, even while the main loop is listening (warnings)."""
+        """Speak at once, even while the main loop is listening (warnings).
+
+        On the robot the face and audio must be driven by ONE thread: speaking
+        from a second thread while the main thread listened could freeze guide
+        mode (it then never asked "Where should I take you?" again and ignored
+        the app). So the message is queued, listening is cut short, and the
+        main thread says it straight away.
+        """
         if not background:
             self.say(text)
             return
+        if hasattr(self.io, "interrupt_listen"):
+            self._urgent.put(text)
+            self.io.interrupt_listen()
+            return
         threading.Thread(target=self.say, args=(text,), name="guide-urgent-say", daemon=True).start()
+
+    def flush_urgent(self) -> bool:
+        """Main thread: say queued warnings. True if anything was said."""
+        said = False
+        while True:
+            try:
+                text = self._urgent.get_nowait()
+            except queue.Empty:
+                break
+            self.say(text)
+            said = True
+        if said and self.state == "conversation" and not self.target_name:
+            self._reask = True                     # then ask "Where should I take you?" again
+        return said
 
     def announce_hazard(self, hz: HazardEvent, background: bool = True) -> None:
         """Tap (if the rule says so) and say the warning right away.
@@ -694,6 +756,8 @@ class GuideSession:
         """
         if hz.severity not in ("alert", "emergency"):
             return
+        if hz.severity != "emergency" and self.state != "guiding":
+            return                                # no destination yet: obstacles only matter while guiding
         if hz.decision and hz.severity != "emergency":
             return                                # the decision phase (main loop) taps, says it and asks
         if hz.tap:
@@ -998,6 +1062,8 @@ class GuideSession:
             try:
                 if not self.handle_immediate(cmd):
                     self._deferred.put(cmd)
+                    if hasattr(self.io, "interrupt_listen"):
+                        self.io.interrupt_listen()     # handle the app's request now, not after 18 s
             except Exception as exc:
                 logger.error("Control command %s failed: %s", cmd, exc)
 
@@ -1043,6 +1109,7 @@ class GuideSession:
                 self.io.continuous_now = announce   # conversation: whole window; yes/no: stop on silence
             text = self.io.listen(timeout)
             self._last_listen_end = time.time()
+            self.flush_urgent()                       # a warning cut the listening short
         text = (text or "").strip()
         if text:
             self.last_heard = text
@@ -1194,7 +1261,7 @@ class GuideSession:
             if not spoken:                        # info hazards and decision questions
                 if hz.severity == "alert" and hz.tap and not hz.decision:
                     self.feedback.tap()
-                if self.state in ("guiding", "conversation", "arrived") or hz.severity == "emergency":
+                if self.state == "guiding" or hz.severity == "emergency":
                     if hz.decision and hz.tap:
                         self.feedback.tap()
                     self.say(hz.message)
@@ -1315,6 +1382,10 @@ class GuideSession:
         self.poll_control()
         if self._stop.is_set():
             return
+        self.flush_urgent()
+        if self._reask and self.state == "conversation" and not self.target_name:
+            self._reask = False
+            self.say("Where should I take you?")
         if self.process_hazards():
             return
         if self.state == "guiding":

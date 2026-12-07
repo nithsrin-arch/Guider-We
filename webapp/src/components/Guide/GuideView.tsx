@@ -216,11 +216,11 @@ export const GuideView: React.FC<GuideViewProps> = ({
       setDraft({
         target: guideConfig.target ?? '',
         camera_facing: guideConfig.camera_facing ?? 'forward',
-        arrival_area: String(guideConfig.arrival_area ?? 0.16),
-        center_tolerance: String(guideConfig.center_tolerance ?? 0.15),
+        arrival_area: String(guideConfig.arrival_area ?? 0.2),
+        center_tolerance: String(guideConfig.center_tolerance ?? 0.2),
         hazards_enabled: guideConfig.hazards_enabled ?? true,
         use_llm: guideConfig.use_llm ?? false,
-        speak_interval: String(guideConfig.speak_interval ?? 3),
+        speak_interval: String(guideConfig.speak_interval ?? 4),
       });
     }
   }, [guideConfig]);
@@ -234,7 +234,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
   const detections: any[] = guideStatus?.detections || [];
   const detector = guideStatus?.detector || {};
   const feedback = guideStatus?.feedback || {};
-  const areaPct = Math.min(100, Math.round(((guidance?.area || 0) / Math.max(0.01, Number(guideConfig?.arrival_area || 0.16))) * 100));
+  const areaPct = Math.min(100, Math.round(((guidance?.area || 0) / Math.max(0.01, Number(guideConfig?.arrival_area || 0.2))) * 100));
 
   const recentEvents = useMemo(
     () => guideEvents.filter((e) => !['status', 'said', 'heard', 'listening'].includes(e.event)).slice(-8).reverse(),
@@ -256,11 +256,11 @@ export const GuideView: React.FC<GuideViewProps> = ({
   const saveSettings = () => {
     onSaveConfig({
       camera_facing: draft.camera_facing,
-      arrival_area: parseFloat(draft.arrival_area) || 0.16,
-      center_tolerance: parseFloat(draft.center_tolerance) || 0.15,
+      arrival_area: parseFloat(draft.arrival_area) || 0.2,
+      center_tolerance: parseFloat(draft.center_tolerance) || 0.2,
       hazards_enabled: !!draft.hazards_enabled,
       use_llm: !!draft.use_llm,
-      speak_interval: parseFloat(draft.speak_interval) || 3,
+      speak_interval: parseFloat(draft.speak_interval) || 4,
     });
   };
 
