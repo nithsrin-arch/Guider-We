@@ -96,11 +96,11 @@ class GuideConfig:
 
     # --- Guidance / arrival ----------------------------------------------
     camera_facing: str = "forward"       # "forward" (camera looks where the person walks) or "user" (mirrored)
-    center_tolerance: float = 0.15       # |x offset| (fraction of width) that counts as "straight ahead"
-    arrival_area: float = 0.16           # target box area / frame area meaning "you are there"
+    center_tolerance: float = 0.20       # |x offset| (fraction of width) that counts as "straight ahead"
+    arrival_area: float = 0.20           # target box area / frame area meaning "you are there"
     arrival_frames: int = 4              # consecutive frames needed to confirm arrival
     lost_frames: int = 15                # frames without target before "I lost it"
-    speak_interval: float = 3.0          # seconds between repeated directions
+    speak_interval: float = 4.0          # seconds between repeated directions
     camera_hfov_deg: float = 66.0        # camera's horizontal field of view (for distance in steps)
     step_length_m: float = 0.7           # one walking step, metres
 

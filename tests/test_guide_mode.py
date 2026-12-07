@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -75,6 +76,7 @@ def hand_kinds(session):
 
 def make_session(frames, replies=(), **cfg_overrides):
     cfg = GuideConfig.from_dict({"arrival_frames": 2, "speak_interval": 0.0, "listen_timeout": 0.01,
+                                 "arrival_area": 0.16, "center_tolerance": 0.15,
                                  "decision_timeout": 0.2, "ask_persona": False, "announce_listening": False,
                                  **cfg_overrides})
     sio = FakeIO(replies)
@@ -137,7 +139,8 @@ class TestTargetsAndNavigation(unittest.TestCase):
         self.assertIsNone(resolve_target("unicorn", places, COCO_NAMES))
 
     def test_navigator_directions_then_arrival(self):
-        nav = Navigator(TargetSpec("door", {"door"}), arrival_area=0.16, arrival_frames=2, smoothing=1.0)
+        nav = Navigator(TargetSpec("door", {"door"}), arrival_area=0.16, center_tolerance=0.15, arrival_frames=2,
+                        smoothing=1.0)
         u = nav.update([det("door", 0.9, 0.5, 0.1, 0.2)])
         self.assertEqual((u.phase, u.direction, u.distance), ("guiding", "right", "far"))
         u = nav.update([det("door", 0.58, 0.5, 0.2, 0.4)])
@@ -1219,6 +1222,97 @@ class TestSpeakerVolume(unittest.TestCase):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+
+
+class InterruptIO(FakeIO):
+    """Like the robot: speech must come from the main thread; listening can be cut short."""
+
+    def __init__(self, replies=()):
+        super().__init__(replies)
+        self.interrupts = 0
+        self.say_threads = []
+
+    def say(self, text):
+        self.say_threads.append(threading.current_thread().name)
+        super().say(text)
+
+    def interrupt_listen(self):
+        self.interrupts += 1
+
+
+class TestNoFreezeAfterHazard(unittest.TestCase):
+    def session(self, frames, replies=()):
+        session, _ = make_session(frames, replies=replies)
+        sio = InterruptIO(replies)
+        session.io = sio
+        return session, sio
+
+    def test_couch_before_a_destination_is_not_announced(self):
+        session, sio = make_session([[det("couch", 0.5, 0.6, 0.5, 0.3)]])
+        session.start()
+        session.step_perception_once()
+        session.tick()
+        self.assertFalse(any("couch" in s.lower() for s in sio.spoken))
+        self.assertEqual(session.state, "conversation")
+        session.shutdown()
+
+    def test_warning_is_said_by_the_main_thread_then_asks_again(self):
+        session, sio = self.session([[]])
+        session.start()
+        session.say_now("Stop! Stop! Stop! Vehicle ahead.")              # e.g. from the camera thread
+        self.assertEqual(sio.interrupts, 1)                               # listening cut short
+        self.assertNotIn("Stop! Stop! Stop! Vehicle ahead.", sio.spoken)  # not from this thread
+        session.tick()
+        self.assertIn("Stop! Stop! Stop! Vehicle ahead.", sio.spoken)
+        self.assertIn("Where should I take you?", sio.spoken)             # back to the start question
+        self.assertTrue(all(t == threading.current_thread().name for t in sio.say_threads))
+        session.shutdown()
+
+    def test_app_text_interrupts_listening_and_is_handled(self):
+        session, sio = self.session([[det("door", 0.8, 0.5, 0.1, 0.2)]])
+        session.start()
+        append_control({"action": "text", "text": "take me to the door"}, session.control.path)
+        session._read_controls()
+        self.assertGreaterEqual(sio.interrupts, 1)
+        session.tick()
+        self.assertEqual(session.state, "guiding")
+        session.shutdown()
+
+    def test_robot_listen_window_can_be_cut_short(self):
+        from gigi.guide.session import GigiRobotIO
+        started = threading.Event()
+
+        class H:
+            silence_duration = 3.5
+            texts = []
+
+            def hearing_thread(self, stop_event=None):
+                return threading.Thread(target=lambda: stop_event.wait(30))
+
+        class R:
+            hearing = H()
+
+            def listen_backchannel(self, timeout, show_camera_feed=False):
+                t = self.hearing.hearing_thread(stop_event=threading.Event())
+                t.start()
+                started.set()
+                t.join()
+
+        io = GigiRobotIO.__new__(GigiRobotIO)
+        io.robot, io.continuous, io.continuous_now, io.end_of_speech = R(), True, True, 1.0
+        result = []
+        th = threading.Thread(target=lambda: result.append(io.listen(30)))
+        t0 = time.time()
+        th.start()
+        started.wait(2)
+        io.interrupt_listen()
+        th.join(3)
+        self.assertFalse(th.is_alive())
+        self.assertLess(time.time() - t0, 3)
+
+    def test_demo_defaults(self):
+        cfg = GuideConfig()
+        self.assertEqual((cfg.arrival_area, cfg.center_tolerance, cfg.speak_interval), (0.2, 0.2, 4.0))
 
 
 class TestMinCenterGestures(unittest.TestCase):
