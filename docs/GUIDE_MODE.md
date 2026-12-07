@@ -688,3 +688,12 @@ every few listening windows, but never gives up on its own):
   (saved once as `data/guide/success.wav`), played on the robot speaker at the
   guide-mode loudness cap and on the AirPods, followed by
   "Lesgooooo!! We reached the <destination>!" at every destination.
+
+### No arm tap during alerts
+
+The servo current of the alert tap made the robot shut down, so alerts and
+emergencies no longer move the arm. Every hazard that used to tap now starts
+with **"Stop! Stop! Stop!"** through the speaker (and the AirPods); the
+*🚨 Stop warning* button and "help" are voice only too. The arrival pat and
+the *✋ Test tap* button (arm test) are unchanged; switch the whole arm off
+with `touch ~/Code/gigi/data/guide/arm_off` if the pat causes problems too.

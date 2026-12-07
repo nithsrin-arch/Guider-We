@@ -773,7 +773,7 @@ class TestStepsAndAvoidance(unittest.TestCase):
         session, sio = make_session([[det("car", 0.5, 0.5, 0.5, 0.5)]])
         session.start(target="door")
         session.step_perception_once()                     # main loop not ticking (listening)
-        self.assertEqual(hand_kinds(session), ["tap"])
+        self.assertEqual(hand_kinds(session), [])           # no arm tap during alerts (voice only)
         self.assertTrue(any(t.startswith("Stop! Stop! Stop!") for t in sio.spoken))
         n = len(sio.spoken)
         __import__("time").sleep(HAZARD_WAIT)
@@ -789,7 +789,7 @@ class TestStepsAndAvoidance(unittest.TestCase):
         while "Stop! Stop! Stop!" not in sio.spoken and __import__("time").time() < deadline:
             __import__("time").sleep(0.05)
         self.assertIn("Stop! Stop! Stop!", sio.spoken)
-        self.assertEqual(hand_kinds(session), ["tap"])
+        self.assertEqual(hand_kinds(session), [])
         session.shutdown()
 
     def test_app_tap_runs_while_the_robot_is_listening(self):
@@ -2109,9 +2109,10 @@ class TestSessionFlow(unittest.TestCase):
         session, sio = make_session(frames, replies=["yes"])
         session.start(target="door")
         self.run_ticks(session, 1)
-        self.assertEqual(hand_kinds(session), ["tap"])  # stop sign = alert -> right-hand tap
+        self.assertEqual(hand_kinds(session), [])       # stop sign = alert -> "Stop! Stop! Stop!", no arm
         self.assertEqual(session.state, "guiding")
         self.assertTrue(any("stop sign" in s.lower() for s in sio.spoken))
+        self.assertTrue(any(s.startswith("Stop! Stop! Stop! Stop sign") for s in sio.spoken))
         session.shutdown()
 
     def test_decision_no_pauses_and_emergency_from_vehicle(self):
@@ -2119,7 +2120,7 @@ class TestSessionFlow(unittest.TestCase):
         session, sio = make_session(frames, replies=["no"])
         session.start(target="door")
         self.run_ticks(session, 1)
-        self.assertEqual(hand_kinds(session)[0], "tap")
+        self.assertEqual(hand_kinds(session), [])
         self.assertTrue(any(s.startswith("Stop! Stop! Stop!") for s in sio.spoken))
         session.shutdown()
 
@@ -2130,11 +2131,11 @@ class TestSessionFlow(unittest.TestCase):
         self.assertEqual(session.state, "paused")
         session.shutdown()
 
-    def test_help_intent_taps(self):
+    def test_help_intent_no_arm_tap(self):
         session, sio = make_session([[]], replies=["help"])
         session.start()
         session.tick()
-        self.assertIn("tap", hand_kinds(session))
+        self.assertNotIn("tap", hand_kinds(session))
         self.assertTrue(any("help" in s.lower() for s in sio.spoken))
         session.shutdown()
 
@@ -2147,7 +2148,7 @@ class TestSessionFlow(unittest.TestCase):
         session.tick()
         self.assertEqual(session.state, "guiding")
         self.assertEqual(session.target_name, "kitchen")
-        self.assertEqual(hand_kinds(session), ["pat", "tap"])
+        self.assertEqual(hand_kinds(session), ["pat"])         # "warn" = voice only
         self.assertIn("Stop! Stop! Stop!", sio.spoken)
         append_control({"action": "stop"}, session.control.path)
         session.tick()

@@ -127,8 +127,8 @@ const RouteSketch: React.FC<{ points: number[][] }> = ({ points }) => {
 const QUICK_TARGETS = ['door', 'exit', 'chair', 'stairs', 'table', 'elevator', 'toilet', 'kitchen', 'classroom'];
 const HAND_ACTIONS: { key: string; label: string; color: string; meaning: string }[] = [
   { key: 'pat', label: '🤚 Test pat', color: '#1F9D6B', meaning: 'gentle right-hand pat – you have arrived' },
-  { key: 'tap', label: '✋ Test tap', color: '#F08C00', meaning: 'right shoulder goes to its calibrated MIN and back to CENTER – hazard nearby (stop sign, bike, dog…)' },
-  { key: 'warn', label: '🚨 Stop warning', color: '#E5384F', meaning: 'tap + Guider-We says “Stop! Stop! Stop!” – emergency (vehicle or stairs in the path, or “help”)' },
+  { key: 'tap', label: '✋ Test tap', color: '#F08C00', meaning: 'arm test only: right shoulder goes to its calibrated MIN and back to CENTER (alerts no longer use the arm)' },
+  { key: 'warn', label: '🚨 Stop warning', color: '#E5384F', meaning: 'Guider-We says “Stop! Stop! Stop!” (voice only, no arm) – emergency (vehicle or stairs in the path, or “help”)' },
 ];
 
 const STATE_META: Record<string, { label: string; color: string; icon: string }> = {
@@ -797,7 +797,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
             <Text style={g.li}>• Indoor + outdoor vision: YOLO11 (COCO: stop sign, traffic light, car, bus, bicycle, person, chair, bench, toilet…) or the fine-tuned guide model (door, stairs, elevator, exit sign, crosswalk, curb, pole, trash can…). Runs on the RK3588 NPU when an .rknn model is installed.</Text>
             <Text style={g.li}>• Exact locations: printable ArUco markers mapped to place names (kitchen = marker 1, classroom = marker 2…).</Text>
             <Text style={g.li}>• Conversation: “take me to the door”, “where is the exit”, “what do you see”, “stop”, “continue”, “help”, “goodbye”. Optional LLM small talk.</Text>
-            <Text style={g.li}>• Feedback with the right hand only: a pat on arrival, quick taps for alerts (stop sign, bike, dog), and for emergencies (vehicle or stairs in the path) a tap plus “Stop! Stop! Stop!” through the speaker. At stop signs, traffic lights and crosswalks Guider-We asks “yes or no?” (answer through the AirPods or here). For a couch or stairs it does not ask: it tells you where the free gap is, or – if there is none – to go left or right.</Text>
+            <Text style={g.li}>• Feedback with the right hand only: a pat on arrival. Alerts and emergencies (stop sign, bike, dog, vehicle or stairs in the path) use no arm: Guider-We says “Stop! Stop! Stop!” through the speaker (the servo current made the robot shut down). At stop signs, traffic lights and crosswalks Guider-We asks “yes or no?” (answer through the AirPods or here). For a couch or stairs it does not ask: it tells you where the free gap is, or – if there is none – to go left or right.</Text>
 
             <Text style={g.h}>Hardware requirements</Text>
             <Text style={g.li}>• Guider-We robot (Orange Pi 5 Pro) with calibrated arm servos (pat uses right_elbow + right_shoulder by default).</Text>
@@ -812,7 +812,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
 
             <Text style={g.h}>Safety</Text>
             <Text style={g.li}>• Guide mode is an assistive prototype – always test with a sighted helper nearby. It does not replace a cane, guide dog or traffic judgement.</Text>
-            <Text style={g.li}>• The emergency tap starts immediately, even while Guider-We is talking; “Stop! Stop! Stop!” follows through the speaker.</Text>
+            <Text style={g.li}>• “Stop! Stop! Stop!” is spoken immediately for emergencies, even while Guider-We is listening.</Text>
           </View>
         )}
       </View>

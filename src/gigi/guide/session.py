@@ -808,8 +808,8 @@ class GuideSession:
             return                                # no destination yet: obstacles only matter while guiding
         if hz.decision and hz.severity != "emergency":
             return                                # the decision phase (main loop) taps, says it and asks
-        if hz.tap:
-            self.feedback.tap()
+        # No arm tap during alerts (the servo made the robot shut down):
+        # the message itself starts with "Stop! Stop! Stop!".
         if hz.severity == "emergency" or self.state in ("guiding", "conversation", "arrived"):
             hz.spoken = True
             self.say_now(hz.message, background)
@@ -1076,8 +1076,7 @@ class GuideSession:
             self.feedback.pat()
         elif action == "tap":
             self.feedback.tap()
-        elif action == "warn":  # operator emergency: tap + "Stop! Stop! Stop!"
-            self.feedback.tap()
+        elif action == "warn":  # operator emergency: "Stop! Stop! Stop!" (voice only, no arm)
             self.say(STOP_WARNING)
         elif action == "decision":
             answer = str(cmd.get("answer", "")).lower()
@@ -1124,8 +1123,7 @@ class GuideSession:
         elif action == "tap":
             self.feedback.tap()
         elif action == "warn":
-            self.feedback.tap()                         # hand and voice at once
-            self.say_now(STOP_WARNING)
+            self.say_now(STOP_WARNING)                  # voice only: no arm tap during alerts
         elif action == "camera":
             self.handle_control(cmd)
         else:                                           # stop / quit / end
@@ -1198,7 +1196,6 @@ class GuideSession:
 
     # -- phases ---------------------------------------------------------------------------
     def enter_help(self) -> None:
-        self.feedback.tap()
         self.set_state("help")
         self.reporter.emit("help", message="Person asked for help")
         self.say(self.dialogue.help_message())
@@ -1339,12 +1336,8 @@ class GuideSession:
             self.last_hazard = hz
             self.reporter.emit("hazard", **hz.to_dict())
             if not spoken:                        # info hazards and decision questions
-                if hz.severity == "alert" and hz.tap and not hz.decision:
-                    self.feedback.tap()
                 if self.state == "guiding" or hz.severity == "emergency":
-                    if hz.decision and hz.tap:
-                        self.feedback.tap()
-                    self.say(hz.message)
+                    self.say(hz.message)          # starts with "Stop! Stop! Stop!" (no arm tap)
             if hz.decision and self.state == "guiding" and not handled_decision:
                 self.run_decision(hz)
                 handled_decision = True
