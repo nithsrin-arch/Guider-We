@@ -70,9 +70,13 @@ def limit_power(cpus: str | None = None, threads: int = 2) -> set[int] | None:
       run flat out at once. ``GUIDER_CPUS=0-3`` = low power (A55 only),
       ``GUIDER_CPUS=all`` = full power.
     """
-    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "CT2_INTRA_THREADS",
-                "NUMEXPR_NUM_THREADS"):
+    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(var, str(threads))
+    # Speech recognition on the CPU (faster-whisper) gets 4 threads: it only
+    # runs for about a second after each sentence, and 2 threads made the
+    # robot slow to understand.
+    os.environ.setdefault("CT2_INTRA_THREADS", "4")
+    cap_cpu_frequency()
     # Robot speaker at a third of full loudness: the amplifier's current
     # peaks while talking were the last thing logged before every power-off.
     os.environ.setdefault("GUIDER_SPEAKER_VOLUME", "0.35")
@@ -104,6 +108,67 @@ def limit_power(cpus: str | None = None, threads: int = 2) -> set[int] | None:
         return None
 
 
+_freq_restore: dict[str, str] = {}
+
+
+def cap_cpu_frequency(max_mhz: str | None = None,
+                      root: str = "/sys/devices/system/cpu/cpufreq") -> dict[str, int]:
+    """Lower the CPUs' top clock speed (default 1800 MHz, ``GUIDER_CPU_MAX_MHZ``).
+
+    The RK3588's fast cores run at up to 2.4 GHz; the last 25 % of clock speed
+    costs far more current than it gives speed, and those current spikes are
+    what a power bank / weak supply cuts out on. Needs root (the robot service);
+    otherwise nothing changes. ``GUIDER_CPU_MAX_MHZ=off`` keeps full speed.
+    The old limits are restored when guide mode exits.
+    """
+    spec = (max_mhz if max_mhz is not None else os.environ.get("GUIDER_CPU_MAX_MHZ", "1800")).strip().lower()
+    if spec in ("off", "0", "no", "full", "") or not os.path.isdir(root):
+        return {}
+    try:
+        cap_khz = int(float(spec) * 1000)
+    except ValueError:
+        return {}
+    done: dict[str, int] = {}
+    for policy in sorted(os.listdir(root)):
+        pdir = os.path.join(root, policy)
+        path = os.path.join(pdir, "scaling_max_freq")
+        try:
+            with open(path) as fh:
+                current = fh.read().strip()
+            freqs: list[int] = []
+            try:
+                with open(os.path.join(pdir, "scaling_available_frequencies")) as fh:
+                    freqs = sorted(int(x) for x in fh.read().split())
+            except OSError:
+                pass
+            allowed = [f for f in freqs if f <= cap_khz] or ([cap_khz] if not freqs else freqs[:1])
+            target = max(allowed)
+            if target >= int(current):
+                continue                      # this cluster is already slower (e.g. the A55 cores)
+            with open(path, "w") as fh:
+                fh.write(str(target))
+            _freq_restore.setdefault(path, current)
+            done[policy] = target
+        except (OSError, ValueError) as exc:
+            logger.info("CPU speed cap not applied to %s: %s", policy, exc)
+    if done:
+        logger.info("Low power: CPU top speed capped %s", {k: f"{v // 1000} MHz" for k, v in done.items()})
+        import atexit
+
+        atexit.register(restore_cpu_frequency)
+    return done
+
+
+def restore_cpu_frequency() -> None:
+    for path, value in list(_freq_restore.items()):
+        try:
+            with open(path, "w") as fh:
+                fh.write(value)
+        except OSError:
+            pass
+    _freq_restore.clear()
+
+
 class PowerLog:
     """Writes CPU temperature and load to ``Logs/guide_power.log`` every 10 s.
 
@@ -112,7 +177,7 @@ class PowerLog:
     """
 
     ACTIVE: "PowerLog | None" = None
-    NOTE_KINDS = {"said", "heard", "state", "tap", "pat", "hazard", "listening", "arrived", "decision"}
+    NOTE_KINDS = {"stt", "said", "heard", "state", "tap", "pat", "hazard", "listening", "arrived", "decision"}
 
     @classmethod
     def note(cls, kind: str, fields: dict[str, Any]) -> None:
@@ -121,7 +186,9 @@ class PowerLog:
         if log is None or kind not in cls.NOTE_KINDS:
             return
         detail = fields.get("text") or fields.get("state") or fields.get("detail") or fields.get("label") or ""
-        log.write(f"  {kind}: {str(detail)[:80]}")
+        secs = fields.get("seconds")
+        extra = f"  (recognised in {secs} s)" if secs is not None else ""
+        log.write(f"  {kind}: {str(detail)[:80]}{extra}")
 
     def __init__(self, path: str | None = None, interval: float = 3.0) -> None:
         if path is None:
@@ -139,7 +206,7 @@ class PowerLog:
         _temp_cache[0] = 0.0
         temp = cpu_temperature()
         return (f"{time.strftime('%Y-%m-%d %H:%M:%S')} temp={temp if temp is not None else '?'}C "
-                f"load={load}")
+                f"load={load}{cpu_speed_text()}")
 
     def write(self, extra: str = "") -> None:
         try:
@@ -165,6 +232,23 @@ class PowerLog:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+def cpu_speed_text(root: str = "/sys/devices/system/cpu/cpufreq") -> str:
+    """" cpu=1800/1800MHz" - current clock of the fastest cluster (empty if unknown)."""
+    try:
+        best = ""
+        top = -1
+        for policy in sorted(os.listdir(root)):
+            with open(os.path.join(root, policy, "scaling_cur_freq")) as fh:
+                cur = int(fh.read().strip())
+            with open(os.path.join(root, policy, "scaling_max_freq")) as fh:
+                mx = int(fh.read().strip())
+            if mx > top:
+                top, best = mx, f" cpu={cur // 1000}/{mx // 1000}MHz"
+        return best
+    except (OSError, ValueError):
+        return ""
 
 
 def cpu_temperature() -> float | None:
@@ -1201,7 +1285,9 @@ class GuideSession:
         text = (text or "").strip()
         if text:
             self.last_heard = text
-            self.reporter.emit("heard", text=text)
+            hearing = getattr(getattr(self.io, "robot", None), "hearing", None)
+            secs = getattr(hearing, "last_recognition_seconds", None)
+            self.reporter.emit("heard", text=text, **({"seconds": secs} if secs is not None else {}))
         return text
 
     # -- phases ---------------------------------------------------------------------------
@@ -1460,6 +1546,9 @@ class GuideSession:
         self.persona = load_persona()
         self.io.set_persona(self.persona)                  # saved face + voice until the person chooses
         self.io.show_text("Guide mode")
+        robot = getattr(self.io, "robot", None)
+        if robot is not None:
+            self.reporter.emit("stt", detail=f"speech recognition: {describe_stt(robot)}")
         self.say("Entered guide mode.")                   # started from the website (demo)
         self.say(planner_message(internet_available()))
         self._announcer = None

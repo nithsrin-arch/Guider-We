@@ -706,3 +706,18 @@ amplifier and the detector from drawing their peak current together, the
 detector pauses for the length of every sentence (`pause_vision_while_speaking`,
 on by default) and the robot speaker default is 35 %. The AirPods are not
 affected. If it still switches off, the power supply is too weak (see above).
+
+### CPU top-speed cap and faster speech recognition
+
+* **CPU speed cap:** guide mode lowers the fast A76 cores' top clock from
+  2.4 GHz to 1.8 GHz (`GUIDER_CPU_MAX_MHZ`, default `1800`; `off` = full
+  speed). The last part of the clock range costs the most current, and short
+  current spikes are what make a power bank or weak supply cut out. Needs the
+  robot service to run as root; restored when guide mode exits. Every power-log
+  line now shows the clock, e.g. `cpu=1800/1800MHz`.
+* **Faster recognition:** on the CPU recogniser (faster-whisper) the sentence
+  end is noticed in 0.5 s pieces instead of 2 s pieces, a short command is
+  decoded greedily without word timestamps or a second VAD pass, and it gets
+  4 threads (`CT2_INTRA_THREADS`). The end-of-speech pause is 0.8 s. The power
+  log shows which recogniser runs (`stt: speech recognition: ...`) and
+  `heard: ... (recognised in N s)` for every sentence.

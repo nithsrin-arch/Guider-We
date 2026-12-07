@@ -18,6 +18,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 _TMP = tempfile.mkdtemp(prefix="gigi_guide_test_")
 os.environ["GIGI_GUIDE_DIR"] = _TMP
 os.environ.setdefault("GUIDER_ONLINE", "0")   # no network check in tests
+os.environ.setdefault("GUIDER_CPU_MAX_MHZ", "off")   # never cap the test machine's CPU
 
 from gigi.guide.config import GuideConfig, load_guide_config, save_guide_config  # noqa: E402
 from gigi.guide.detector import COCO_NAMES, Detection, GuideDetector, decode_yolo_output, letterbox  # noqa: E402
@@ -2320,3 +2321,63 @@ class TestQuietWhileSpeaking(unittest.TestCase):
             os.environ.pop("GUIDER_SPEAKER_VOLUME", None)
             if saved is not None:
                 os.environ["GUIDER_SPEAKER_VOLUME"] = saved
+
+
+class TestCpuSpeedCapAndFastHearing(unittest.TestCase):
+    def fake_sysfs(self):
+        root = tempfile.mkdtemp()
+        for pol, mx, avail in (("policy0", 1800000, "408000 1008000 1416000 1800000"),
+                               ("policy4", 2400000, "408000 1200000 1800000 2208000 2400000"),
+                               ("policy6", 2400000, "408000 1200000 1800000 2208000 2400000")):
+            d = os.path.join(root, pol)
+            os.makedirs(d)
+            for name, val in (("scaling_max_freq", mx), ("scaling_cur_freq", mx),
+                              ("scaling_available_frequencies", avail)):
+                with open(os.path.join(d, name), "w") as fh:
+                    fh.write(str(val))
+        return root
+
+    def read(self, root, pol):
+        with open(os.path.join(root, pol, "scaling_max_freq")) as fh:
+            return int(fh.read())
+
+    def test_fast_cores_capped_and_restored(self):
+        from gigi.guide.session import cap_cpu_frequency, cpu_speed_text, restore_cpu_frequency
+        root = self.fake_sysfs()
+        done = cap_cpu_frequency("1800", root)
+        self.assertEqual(set(done), {"policy4", "policy6"})          # A55 cores already at 1.8 GHz
+        self.assertEqual(self.read(root, "policy4"), 1800000)
+        self.assertIn("MHz", cpu_speed_text(root))
+        restore_cpu_frequency()
+        self.assertEqual(self.read(root, "policy6"), 2400000)
+
+    def test_cap_off(self):
+        from gigi.guide.session import cap_cpu_frequency
+        root = self.fake_sysfs()
+        self.assertEqual(cap_cpu_frequency("off", root), {})
+        self.assertEqual(self.read(root, "policy4"), 2400000)
+
+    def test_quicker_end_of_speech(self):
+        self.assertLessEqual(GuideConfig().end_of_speech, 0.8)
+
+    def test_whisper_short_sentence_is_greedy_without_timestamps(self):
+        from gigi.perception import hearing as hm
+        calls = {}
+
+        class Seg:
+            text = " take me to the door"
+
+        class Model:
+            def transcribe(self, audio, **kw):
+                calls.update(kw)
+                return [Seg()], None
+
+        h = hm.Hearing.__new__(hm.Hearing)
+        h.model, h.use_rknn, h.verbose = Model(), False, False
+        h.last_segment_words = []
+        h._fast_decode = True
+        text = h.transcribe_with_dedup(np.zeros(16000, dtype=np.float32), language="en")
+        self.assertEqual(text, "take me to the door")
+        self.assertEqual(calls["beam_size"], 1)
+        self.assertFalse(calls["word_timestamps"])
+        self.assertFalse(calls["vad_filter"])
